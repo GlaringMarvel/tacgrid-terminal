@@ -2,6 +2,7 @@
 
 > 本文件是本仓库唯一的开发引导。改代码前先看“硬规则”，再用“功能 → 文件 + 符号”定位。
 > 快照：2026-12-19；内容按当前工作树源码核对，**不写行号**。旧 `docs/` 已合并并移除，需要历史材料时看仓库外的清理备份。
+> 本仓库是 Fish-Fy/WTmonitorTerminal 的非官方分支，由 GlaringMarvel 维护；程序内部名称与 Release 附件仍沿用 `WTMonitorTerminal`。
 > 环境准备、运行文件布局、源码构建和发布方式见 [README.md](README.md)；本文件负责“代码在哪、怎么改、别踩什么”。
 
 ## 0. 项目速览
@@ -27,7 +28,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 8. **玩家列表只读 `frame.players`**：`PlayerDirectory` 不能从 `Tracks.rows` 取数（8111 模式下 `Tracks` 会过滤友军）。标记 `marks` 只在内存，跨局边界和 `seq` 回退清理；只有组队昵称写入 `data/ui_state.json`。数据链开关开启但 `dma_full=False` 时列表仍可显示，但地图不画数据链友军绿色/准星。
 9. **落盘边界**：`config.yaml` 只能经 `save_game_nickname()` 改昵称；界面偏好经 `agent/uiprefs.py::UiPrefs`；`data/` 是可写运行数据根。`dma_map_config.json` 只读，只在 `LinkMap` 初始化时加载一次。`mapimg.atomic_write` / `synchronized` 是地图和方案落盘的安全边界；坏方案文件不能当空库覆盖。
 10. **分享格式只追加**：`src/store/share_binary.py::TYPES` 的类型 id 只能追加不能重排；改编码时保留旧分享码兼容、CRC/长度/数量校验。方案模型、区域几何校验见 `src/store/`。
-11. **更新器安全边界**：改 `src/updater.py` 前先读文件头的安全边界；不要放宽 HTTPS/信任域限制、下载与解压大小、路径穿越/重解析点/加密条目检查，也不要改变安装脚本来源。当前仓库的发布约定是完整程序 ZIP + 独立地图包，不提供更新包（见 README）。
+11. **更新器安全边界**：改 `src/updater.py` 前先读文件头的安全边界；不要放宽 HTTPS/信任域限制、下载与解压大小、路径穿越/重解析点/加密条目检查，也不要改变安装脚本来源。当前仓库的发布约定是 GitHub Release 三个附件（`WTMonitorTerminal.rar`、`maps.rar`、`dma_map_config.json`），不提供更新包（见 README）。
 12. **声音和主题**：只有 `src/ui/sfx.py` 允许发声，告警判定不要直接播音。`theme.py` 只管外壳，地图内部绘制色是用户红线；QSS 是 f-string，花括号要双写。
 13. **工程约束**：`src/web/static/*` 改完必须重新打包才会进 exe；`wt_terminal.spec` 和 `build_share.py` 都 exclude 了 numpy 等大件，新增依赖前先核对。`打包.bat` 是 GBK + CRLF，其余源码/文档是 UTF-8；不少文件原为 CRLF（包括 `启动终端.bat`、`requirements.txt`），不要全局格式化或统一换行/编码。`build_share.py` 依赖 PyInstaller 私有 API，升级 PyInstaller 可能直接坏。
 14. **文档纪律**：本文件是唯一开发引导，不写易漂移的行号，不再新建 `docs/`。改模块、符号、配置键、硬约束或已知坑时同步更新本文件；README 只负责环境/构建/发布，不复制这里的源码索引。
@@ -86,7 +87,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 
 | 范围 | 内容 |
 |---|---|
-| 根目录 | `main.py`：`app_root()`/`resource_root()`/`ensure_config()`/`main()`（启动顺序、内置底图迁移、`MainWindow`）。`wt_terminal.spec`：本地 PyInstaller 构建；`tools/build_share.py`：公开发布构建；`config.example.yaml`、`dma_map_config.json`、`net_client.example.json`、`requirements*.txt`。 |
+| 根目录 | `main.py`：`app_root()`/`resource_root()`/`ensure_config()`/`main()`（启动顺序、内置底图迁移、`MainWindow`）。`wt_terminal.spec`：本地 PyInstaller 构建；`tools/build_share.py`：上游公开发布 ZIP 构建（当前分支 Release 的 RAR 附件来自 `dist/`）；`config.example.yaml`、`dma_map_config.json`、`net_client.example.json`、`requirements*.txt`。 |
 | `src/agent/` | `poller.py` 轮询中枢；`client.py` 8111 客户端；`mapimg.py` 底图缓存/元数据/地图库维护；`map_identity.py` 地图指纹；`live_maps.py` 实时地图登记/投影；`mapinfo.py`、`mapobj.py`、`mapstatics.py`、`task_layout.py` 地图与布局；`roster.py`、`hudmsg.py`、`events.py`、`battle.py` 名单/事件/战局；`alerts.py`、`threatwatch.py`、`radio_alerts.py`、`fuel.py`、`tickets.py`、`chat_translation.py`、`translation_services.py` 业务；`uiprefs.py` 偏好；`bundled_maps.py` 随包地图迁移。 |
 | `src/ui/` | `main_window.py` 总装；`map_view.py` 主地图；`map_library.py`/`task_filter.py` 地图库；`sidebar_settings.py` 设置页；`roster_panel.py`/`event_panel.py` 名单/事件；`overlay.py`/`combat_overlay.py`/`radio_overlay.py`/`alert_panel.py` 仪表与告警；`area_editor.py`/`area_items.py`/`scheme_path_item.py`/`share_scheme.py`/`scheme_picker.py` 规划；`theme.py`/`window_chrome.py`/`windows_frame.py`/`collapsible.py` 外壳；`phone_panel.py`/`update_controls.py`/`sfx.py` 等。 |
 | `src/ui/dma_mode/` | `controller.py`/`mode_switch.py`/`nav_buttons.py`/`pages.py` 开关与页面；`map_runtime.py` 数据链总控；`map_layer.py`/`map_tracks.py`/`map_overlay.py`/`map_page.py`/`map_catalog.py`/`map_hotkey.py` 地图与动态层；`player_info.py`/`player_layer.py`/`player_page.py` 玩家信息；`player_directory.py`/`player_list_panel.py` 玩家列表；`ammo_info.py`/`ammo_layer.py`/`ammo_page.py`/`map_motion.py` 弹药与平滑；`net/{config,protocol,session,client}.py` 网络。 |
@@ -114,7 +115,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 | 飞行仪表/姿态/燃油 | `ui/overlay.py::MapOverlay`；`agent/telemetry.py`；`agent/fuel.py::FuelEndurance`；`MapView.set_telemetry/set_attitude`；`ui/sidebar_settings.py` |
 | 手机镜像 | `ui/main_window.py::MainWindow._show_sidebar`；`ui/phone_panel.py::PhonePanel`；`web/desktop.py::PhoneMirror`；`web/broadcaster.py::LiveBus`；`web/server.py::MirrorServer`；`web/static/*`；`web/copy.py::_TEXT` |
 | 设置、语言、主题 | `ui/sidebar_settings.py::SidebarSettings`；`src/i18n.py::tr`；`src/locale_en.py::MESSAGES`；`src/locale_maps.py::MAP_NAMES`；`ui/theme.py::app_qss` |
-| 更新/安装脚本 | `src/updater.py::check_latest/prepare/launch_installer/extract_update`；`ui/update_controls.py::UpdateButton`；`assets/install_update.ps1`。当前发布约定为完整程序 ZIP + 独立地图包，不提供更新包。 |
+| 更新/安装脚本 | `src/updater.py::check_latest/prepare/launch_installer/extract_update`；`ui/update_controls.py::UpdateButton`；`assets/install_update.ps1`。当前发布约定为三个 Release 附件（`WTMonitorTerminal.rar`、`maps.rar`、`dma_map_config.json`），不提供更新包。 |
 | 数据链开关/四页路由 | `ui/dma_mode/controller.py::DmaModeController.mount/_on_switch_toggled/_apply_enabled/_create_page`；`nav_buttons.py::DMA_TABS`；`mode_switch.py::DmaSwitch`；`pages.py::DmaPage` |
 | 数据链网络/重连/状态 | `net/client.py::NetClient.start/reconnect/stop/get_latest_snapshot/get_state/get_network_status`；`net/session.py::Session`；`net/protocol.py::Wire/Decoder`；`net/config.py::load_config/load_client_id` |
 | 数据链地图总控/选图/快捷键 | `ui/dma_mode/map_runtime.py::LinkMap.active/tick/sync/resume/pause/switch/set_mode/lost/choose/swap/set_hotkey/enter_library`；`map_page.py::MapPage`；`map_catalog.py::Catalog`；`map_hotkey.py::allow_key/occupied` |
@@ -176,8 +177,8 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 - **数据链字段单位未全核实**：`reload` 在 `PlayerLayer.bar` 里以 16 为满值按原始值换算长度，上限 150%；`protect`/`super_time`/`air_vel` 的量纲与 `pos` 米制假设、`yaw` 的实机标定，只能按当前代码/展示约定用，不要在 AGENTS 中扩写成已验证协议契约。`entity_id`、状态、`drawable`、`AIR_MODE` 判断等是前端代码事实。
 - **极端分支**：`PlayerLayer.__init__` 在 F3–F24 全部被占用时 `next(...)` 无兜底；`MapLibraryDialog._delete_map` 删除当前锁定地图后可能继续显示已从库移除的图；`reload` 计时条只是显示层补间。如改这些路径，先复现再修。
 - **手机镜像边界**：`PhoneMirror` 的离屏第二视图并没有给 `MapView` 接上 `link`，不保证绘制数据链前景；手机页面主要接 8111 数据与旧 `window.roster`。不要把手机端描述成数据链全功能镜像。
-- **构建/发布已知缺口**：当前 `tools/build_share.py` 的 assets 白名单只复制 `app.ico`、字体/OFL（带 `--version` 时才另复制 `install_update.ps1`），不复制 `assets/datalink/*.svg`；也不包 `dma_map_config.json`、`config.example.yaml`、项目根 `LICENSE` 或 `net_client` 模板。`--include-maps` 会把 `data/maps` 中所有合格场景（含无 `public_level` 的 `map_*`）打进完整包，并不产独立地图包。当前发布约定是完整程序 ZIP + 发布者另行制作/上传的独立地图包，不上传 `-Update-` / 轻量更新包；正式发布数据链前，先补这些资源或明确限制。本轮不改发布工具，也未实际构建验证。
-- **不要用 `--version` 给当前发布编号**：`build_share.py` 带 `--version` 会生成 `update-version.txt`、`install_update.ps1` 和 Update/Light 包，使冻结版启用更新入口；而 `src/updater.py` 的 `REPOSITORY` / `GITEE_REPO` 常量仍指向旧发布源。当前只发布完整程序 ZIP，构建时不传 `--version` 或 `--light-base`。
+- **构建/发布已知缺口**：当前分支的 GitHub Release 直接上传 `dist/` 下的 `WTMonitorTerminal.rar`、`maps.rar`、`dma_map_config.json`，不经过 `tools/build_share.py`；发布前须核对三个附件来自可信构建且不含个人配置/数据。上游 `tools/build_share.py` 的 assets 白名单只复制 `app.ico`、字体/OFL（带 `--version` 时才另复制 `install_update.ps1`），不复制 `assets/datalink/*.svg`；也不包 `dma_map_config.json`、`config.example.yaml`、项目根 `LICENSE` 或 `net_client` 模板。`--include-maps` 会把 `data/maps` 中所有合格场景（含无 `public_level` 的 `map_*`）打进完整包，并不产独立地图包。当前分支不上传 `-Update-` / 轻量更新包；正式发布数据链前，先补这些资源或明确限制。本轮不改发布工具，也未实际构建验证。
+- **不要用 `--version` 给当前发布编号**：`build_share.py` 带 `--version` 会生成 `update-version.txt`、`install_update.ps1` 和 Update/Light 包，使冻结版启用更新入口；而 `src/updater.py` 的 `REPOSITORY` / `GITEE_REPO` 常量仍指向旧发布源。当前分支不发布 Update/Light 包，构建时不传 `--version` 或 `--light-base`。
 - **PyInstaller/静态资源**：`wt_terminal.spec` 与 `build_share.py` exclude 了 numpy、QtWebEngine、QtQuick、QtQml 等；新功能用到时可能“源码能跑、打包崩”。`src/web/static/*` 必须重新打包才会进 exe。`build_share.py` 依赖 PyInstaller 私有 API；当前本机为 6.22.3，勿随意升级。
 - **测试/自检陷阱**：没有常规测试目录；调用 `tools/public_smoke.py::run()` 会改写真实 `config.yaml` 的昵称，只应在隔离副本中通过 `public_launcher --self-test` 或 `run()` 使用；该脚本直接执行不会自动跑自检。`build_share.py` 在隔离副本里跑自测，但修改发布工具后仍应先构建并查看校验报告（本轮未做）。
 - **编码/换行**：`打包.bat` 是 GBK+CRLF，其余文本是 UTF-8；有若干文件原为 CRLF（如 `启动终端.bat`、`requirements.txt`）；不要做批量编码/换行转换，也不要让编辑器改写。`.gitattributes` 用 `* -text` 保留原始字节。
