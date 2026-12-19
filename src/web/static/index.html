@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- 手机只读镜像页模板: 由 src/web/server.py 请求时调 src/web/copy.py 做占位替换。
+     占位: {{key}} → 当前语言文案(HTML 转义后); LANG / COPY / THEME 三处 HTML 注释标记
+     分别替换成语言码、前端文案 JSON、theme.py 注入的 :root 色板。
+     注意: 会被 PyInstaller 打进包内, 改完必须重新打包; public_smoke 会断言关键 id 和结构。 -->
+<html lang="<!--LANG-->">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="{{appName}}">
+  <title>{{pageTitle}}</title>
+  <!--THEME-->
+  <link rel="stylesheet" href="/static/style.css">
+  <!-- 前端文案 JSON: COPY 标记被替换成当前语言的 key/value 表, app.js 启动时读取。 -->
+  <script id="mirror-copy" type="application/json"><!--COPY--></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+ <div id="app">
+  <!-- ---- 区块：顶栏 ---- -->
+  <header class="topbar">
+    <div class="header-title"><h1 id="scene">{{map}}</h1><span id="mode" hidden>{{planning}}</span></div>
+    <div class="top-actions">
+      <span id="connection" class="badge" role="status">{{connecting}}</span>
+      <details id="map-tools" class="map-tools">
+        <summary aria-label="{{mapTools}}" title="{{mapTools}}">⋯</summary>
+        <div class="map-controls" role="group" aria-label="{{mapControls}}">
+          <button id="zoom-out" aria-label="{{zoomOut}}">−</button>
+          <button id="zoom-in" aria-label="{{zoomIn}}">＋</button>
+          <button id="reset">{{reset}}</button>
+          <button id="focus">{{focus}}</button>
+        </div>
+      </details>
+      <button id="fullscreen" aria-pressed="false">{{fullscreen}}</button>
+    </div>
+  </header>
+  <main>
+    <!-- ---- 区块：地图区 ---- -->
+    <section class="map-panel" aria-label="{{liveMap}}">
+      <div id="stage" class="map-stage">
+        <img id="map" alt="{{mapAlt}}" draggable="false" hidden>
+        <div id="empty" class="empty"><span class="crosshair">＋</span><strong>{{waitingMap}}</strong><p>{{waitingHint}}</p></div>
+        <span class="live-mark"><i></i> <span id="frame-status">{{waitingFrame}}</span></span>
+      </div>
+      <p id="threat" class="threat" role="alert" hidden></p>
+    </section>
+    <!-- ---- 区块：名单区 ---- -->
+    <aside class="roster-panel">
+      <div class="section-title"><h2>{{roster}}</h2><span id="count">{{emptyCount}}</span></div>
+      <input id="search" type="search" placeholder="{{search}}…" aria-label="{{search}}">
+      <div class="roster-options">
+        <label><input id="hide-left" type="checkbox">{{hideLeft}}</label>
+        <label><input id="highlight-killers" type="checkbox">{{highlight}}</label>
+      </div>
+      <div class="roster-columns" aria-hidden="true"><span>{{nickname}}</span><span>{{vehicle}}</span><span>{{kills}}</span><span>{{status}}</span></div>
+      <div id="roster"></div>
+    </aside>
+  </main>
+  <!-- ---- 区块：提示条 ---- -->
+  <p id="fullscreen-notice" class="toast" role="status" hidden></p>
+ </div>
+</body>
+</html>

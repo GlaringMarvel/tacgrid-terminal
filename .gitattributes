@@ -1,0 +1,16 @@
+# Preserve working-tree bytes: this project has a GBK + CRLF batch file and a
+# mix of UTF-8 CRLF/LF text files. Do not normalize line endings or encodings.
+* -text
+
+# Binary assets and build/release artifacts (never line-ending converted)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.ttf binary
+*.exe binary
+*.dll binary
+*.pyd binary
+*.pyc binary
+*.zip binary
+*.rar binary

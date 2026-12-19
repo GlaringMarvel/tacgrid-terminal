@@ -1,0 +1,4 @@
+# Build tools used by the existing Windows x64 development environment.
+# Install after requirements.txt; runtime dependencies stay in requirements.txt.
+PyInstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10

@@ -1,0 +1,35 @@
+# Local configuration and runtime data
+/config.yaml
+/net_client.json
+/.config-*.tmp
+/data/
+/.venv/
+/.tmp/
+/.mnemon/
+/.vscode/
+/.idea/
+__pycache__/
+*.py[cod]
+*.log
+*.lnk
+.env
+.env.*
+*.cer
+*.crt
+*.key
+*.pfx
+*.p12
+*.pem
+/build/
+/dist/
+/release/
+/output/
+
+# Old handover notes, local backups and temporary directories
+/.dsh-backup/
+/docs/
+/tmp*/
+
+# Packaged archives are release artifacts, not source
+*.zip
+*.rar

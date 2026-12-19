@@ -1,0 +1,7 @@
+{
+  "heartbeat_host": "127.0.0.1",
+  "heartbeat_port": 1000,
+  "client_key": "",
+  "auto_connect": false,
+  "preferred_server": null
+}
