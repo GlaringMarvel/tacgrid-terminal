@@ -13,7 +13,7 @@ Windows 桌面战术面板，汇总 War Thunder 本地 `127.0.0.1:8111` 接口�
 | 附件 | 内容 | 放置方式 |
 |---|---|---|
 | `WTMonitorTerminal.rar` | 完整程序：压缩包顶层为 `WTMonitorTerminal\`，内含 `WTMonitorTerminal.exe` 与 `_internal\` | 解压到一个可写的普通文件夹；不要直接在压缩包里双击运行 |
-| `maps.rar` | 地图包：压缩包顶层为 `maps\`，内含各场景的 `base.png`、`thumb.png`、`meta.json` | 解压到程序目录的 `data\` 下，使路径成为 `data\maps\<场景>\...` |
+| `maps.zip` | 地图包：压缩包顶层为 `maps\`，内含各场景的 `base.png`、`thumb.png`、`meta.json` | 解压到程序目录的 `data\` 下，使路径成为 `data\maps\<场景>\...` |
 | `dma_map_config.json` | 数据链地图配对与本地坐标范围配置 | 仅在使用数据链时放到程序根目录，与 `WTMonitorTerminal.exe` 同级 |
 
 - 本仓库不发布自动更新包或轻量更新包；升级请下载新的 `WTMonitorTerminal.rar`，并保留自己的 `config.yaml` 与 `data`。
@@ -34,7 +34,7 @@ Windows 桌面战术面板，汇总 War Thunder 本地 `127.0.0.1:8111` 接口�
 | GitHub Release 说明 | 建议查看 | 当前发布包不附单独的 `使用说明.txt`；下载、解压、版本与 SHA-256 见 Release 说明。 |
 | `config.yaml` | 运行配置 | 本机设置，默认由 `config.example.yaml` 复制而来；可保存游戏昵称、轮询、告警、手机显示等。 |
 | `data/` | 首次运行创建 | 本机数据：`maps` 地图缓存、`schemes` 方案、`ui_state.json` 界面偏好、`statics.json` 对局静态要素缓存、`net_client.id` 客户端标识、诊断记录等。升级时保留。 |
-| `data/maps/` | 可选，数据链地图需要 | 底图、缩略图和布局索引；由 Release 的 `maps.rar` 解压到 `data\` 得到，也可以运行过程中从游戏自动缓存。 |
+| `data/maps/` | 可选，数据链地图需要 | 底图、缩略图和布局索引；由 Release 的 `maps.zip` 解压到 `data\` 得到，也可以运行过程中从游戏自动缓存。 |
 | `dma_map_config.json` | 仅数据链 | 数据链地图配对与本地坐标范围配置；使用 Release 附件或源码根目录版本，放到程序根目录；只读，修改后需重启。 |
 | `net_client.json` | 仅数据链 | 数据链网络配置，含密钥和服务器地址。**不要提交到 Git 或公开分享**。 |
 | `net_client.example.json` | 示例 | 可公开的占位模板；真实密钥和服务器地址不要放进示例。当前 Release 未附，需从源码仓库复制。 |
@@ -49,7 +49,7 @@ Windows 桌面战术面板，汇总 War Thunder 本地 `127.0.0.1:8111` 接口�
 
 1. 将 `net_client.example.json` 复制为 `net_client.json`；示例中的 `auto_connect` 为 `false`，`client_key` 为空。
 2. 填写后端的 `heartbeat_host` / `heartbeat_port` 和 32 位十六进制 `client_key`，把 `auto_connect` 改为 `true`（或按网络状态页的提示手动重连）。
-3. 将 `dma_map_config.json` 放在程序根目录；将 Release 的 `maps.rar` 解压到程序目录的 `data\`，形成 `data\maps`。
+3. 将 `dma_map_config.json` 放在程序根目录；将 Release 的 `maps.zip` 解压到程序目录的 `data\`，形成 `data\maps`。
 4. 数据链协议为 v2，前后端版本必须一致。`net_client.json` 和 `data/net_client.id` 属于本机配置/标识，不随程序发布。
 
 没有 `net_client.json` 时不要启用数据链模式；正常 8111 模式不需要它。
@@ -74,7 +74,7 @@ Copy-Item config.example.yaml config.yaml
 - 上游原项目为 [Fish-Fy/WTmonitorTerminal](https://github.com/Fish-Fy/WTmonitorTerminal)；本分支地址为 `GlaringMarvel/tacgrid-terminal`。
 - `.venv` 必须位于项目根目录，`启动终端.bat` 固定调用 `.venv\Scripts\python.exe`。也可以直接运行它，出错时窗口会停住显示错误。
 - 源码运行不启用内置更新入口（冻结版才会读取 `update-version.txt`）。
-- 仓库不包含预缓存地图。首次运行会创建 `data/`，运行中可自动缓存遇到的底图；要直接获得完整地图库，请使用 Release 的 `maps.rar` 解压到 `data\`。
+- 仓库不包含预缓存地图。首次运行会创建 `data/`，运行中可自动缓存遇到的底图；要直接获得完整地图库，请使用 Release 的 `maps.zip` 解压到 `data\`。
 - 如需数据链，按上节创建根目录 `net_client.json`，并准备 `dma_map_config.json` 和数据链底图。
 
 ## 构建步骤
@@ -95,12 +95,12 @@ Copy-Item config.example.yaml config.yaml
 本分支当前的 GitHub Release 直接上传 `dist\` 下的三个文件：
 
 - `dist\WTMonitorTerminal.rar`：完整程序包（顶层 `WTMonitorTerminal\`，内含 `WTMonitorTerminal.exe` 与 `_internal\`），不含 `data\maps`。
-- `dist\maps.rar`：独立地图包（顶层 `maps\`，解压到程序目录的 `data\` 下）。
+- `dist\maps.zip`：独立地图包（顶层 `maps\`，解压到程序目录的 `data\` 下）。
 - `dist\dma_map_config.json`：数据链地图配对与坐标范围配置。
 
 发布前请确认三个文件来自可信构建，且附件中没有真实 `net_client.json`、个人 `config.yaml`、`data\`、`data\net_client.id`、诊断日志或个人方案。`.gitignore` 只影响 Git，不会阻止手动压缩；不要直接压缩整个工作目录。当前发布不包含自动更新包或轻量更新包，Release 说明需列出各附件 SHA-256。
 
-`tools\build_share.py` 仍保留上游的隔离 ZIP 构建流程，供需要时使用；它不是当前 RAR 附件的生成脚本。若使用它：
+`tools\build_share.py` 仍保留上游的隔离 ZIP 构建流程，供需要时使用；它不是当前 Release 附件的生成脚本。若使用它：
 
 ```powershell
 .\.venv\Scripts\python.exe tools\build_share.py --tag YYYYMMDD
@@ -115,7 +115,7 @@ Copy-Item config.example.yaml config.yaml
 ### 3. 发布前建议核对的运行文件
 
 - `WTMonitorTerminal.rar` 解压后：`WTMonitorTerminal.exe`、`_internal\`，以及 `_internal\LICENSE`、`_internal\assets\fonts\rajdhani\OFL.txt`；当前包不含顶层 `licenses\`、`使用说明.txt`、`config.yaml`、真实 `net_client.json` 或 `data\`。
-- `maps.rar`：顶层 `maps\`，解压后应与 `data\maps` 对应；个人 `data\schemes`、`data\ui_state.json` 不要被覆盖。
+- `maps.zip`：顶层 `maps\`，解压后应与 `data\maps` 对应；个人 `data\schemes`、`data\ui_state.json` 不要被覆盖。
 - 三个附件均需与 Release 说明中的 SHA-256 一致；`dma_map_config.json` 应同时与源码根目录版本一致。
 - 版本信息：`assets\version_info.txt` 与程序文件属性当前为 `1.0.0.0`。发布不要使用 `build_share.py --version`，避免启用旧更新流程。
 
@@ -142,11 +142,11 @@ Copy-Item config.example.yaml config.yaml
 
 **打开后没有实时数据？** 确认游戏正在运行、本机 `8111` 接口可访问，并已进入有数据的场景；敌友识别还需要设置本人游戏昵称。
 
-**为什么 Windows 提示未知发布者？** 当前版本没有受信任的代码签名证书。Release 说明会列出附件的 SHA-256；请对照它确认下载到的 RAR 完整；校验值不等同于安全认证。
+**为什么 Windows 提示未知发布者？** 当前版本没有受信任的代码签名证书。Release 说明会列出附件的 SHA-256；请对照它确认下载到的压缩包完整；校验值不等同于安全认证。
 
 **怎么升级？** 下载新的 `WTMonitorTerminal.rar`，关闭旧程序后解压到新目录，再把旧目录的 `config.yaml` 和 `data` 复制过去。本项目不发布在线更新包，请以 Release 页面为准。
 
-**地图包是什么？** 地图库单独发布为 `maps.rar`，不在 `WTMonitorTerminal.rar` 中；将其解压到程序目录的 `data\` 下形成 `data\maps`，保留自己的 `data\schemes` 等个人数据。
+**地图包是什么？** 地图库单独发布为 `maps.zip`，不在 `WTMonitorTerminal.rar` 中；将其解压到程序目录的 `data\` 下形成 `data\maps`，保留自己的 `data\schemes` 等个人数据。
 
 **反馈问题时提供什么？** 请提供版本、复现步骤、预期结果和截图。分享配置或截图前，先检查是否包含昵称、局域网地址、`net_client.json` 的密钥或其他个人信息。
 
@@ -167,7 +167,7 @@ The repository's **Releases** page provides the following three assets (see the 
 | Asset | Contents | Placement |
 |---|---|---|
 | `WTMonitorTerminal.rar` | Full program: the archive contains a top-level `WTMonitorTerminal\` folder with `WTMonitorTerminal.exe` and `_internal\` | Extract to a normal, writable folder; do not run it from inside the archive |
-| `maps.rar` | Map pack: the archive contains a top-level `maps\` folder with each scene's `base.png`, `thumb.png`, and `meta.json` | Extract into `data\` under the program folder so the result is `data\maps\<scene>\...` |
+| `maps.zip` | Map pack: the archive contains a top-level `maps\` folder with each scene's `base.png`, `thumb.png`, and `meta.json` | Extract into `data\` under the program folder so the result is `data\maps\<scene>\...` |
 | `dma_map_config.json` | Data-link map pairing and local bounds | Only for data-link mode: place it in the program root beside `WTMonitorTerminal.exe` |
 
 - No automatic-update or light-update packages are published. To upgrade, download the new `WTMonitorTerminal.rar` and keep your `config.yaml` and `data`.
@@ -188,7 +188,7 @@ Paths below are relative to the program root: the directory containing `main.py`
 | GitHub Release notes | Recommended | The current release has no separate `使用说明.txt`; download, extraction, version, and SHA-256 details are in the Release notes. |
 | `config.yaml` | Runtime config | Local settings such as nickname, polling, alerts, and phone display; starts from `config.example.yaml`. |
 | `data/` | Created on first run | Local maps, `schemes`, `ui_state.json`, `statics.json`, `net_client.id`, diagnostics, and similar data. Preserve during upgrades. |
-| `data/maps/` | Optional; needed by data-link map layouts | Base images, thumbnails, and layout metadata. Extract the Release's `maps.rar` into `data\` to install the full library; maps can also be cached while playing. |
+| `data/maps/` | Optional; needed by data-link map layouts | Base images, thumbnails, and layout metadata. Extract the Release's `maps.zip` into `data\` to install the full library; maps can also be cached while playing. |
 | `dma_map_config.json` | Data-link only | Data-link map pairing and local bounds; use the Release asset or the source-tree copy and place it in the program root; read-only, restart after editing. |
 | `net_client.json` | Data-link only | Network settings with secret key and server address. **Never commit or share it.** |
 | `net_client.example.json` | Example | Public placeholder template; contains no real key or server address. The current Release does not include it; copy it from the source tree. |
@@ -203,7 +203,7 @@ The data-link mode needs a separate C++ backend (not included in this repository
 
 1. Copy `net_client.example.json` to `net_client.json`. The example has `auto_connect: false` and an empty `client_key`.
 2. Fill in the backend's `heartbeat_host` / `heartbeat_port` and a 32-character hexadecimal `client_key`, then set `auto_connect` to `true` (or use the network status page to reconnect manually).
-3. Place `dma_map_config.json` at the program root; extract the Release's `maps.rar` into `data\` to create `data\maps` (maps can also come from the live cache).
+3. Place `dma_map_config.json` at the program root; extract the Release's `maps.zip` into `data\` to create `data\maps` (maps can also come from the live cache).
 4. The data-link protocol is v2 and both ends must match. `net_client.json` and `data/net_client.id` are local configuration/identity and must not be published.
 
 Do not enable the data-link mode without `net_client.json`; normal 8111 mode does not need it.
@@ -223,7 +223,7 @@ Copy-Item config.example.yaml config.yaml
 
 The upstream project is [Fish-Fy/WTmonitorTerminal](https://github.com/Fish-Fy/WTmonitorTerminal); this fork is `GlaringMarvel/tacgrid-terminal`.
 
-`启动终端.bat` calls `.venv\Scripts\python.exe` and keeps the window open on errors. Source runs do not enable the updater. The repository contains no preloaded maps: extract the Release's `maps.rar` into `data\` or let maps cache during play.
+`启动终端.bat` calls `.venv\Scripts\python.exe` and keeps the window open on errors. Source runs do not enable the updater. The repository contains no preloaded maps: extract the Release's `maps.zip` into `data\` or let maps cache during play.
 
 ### Build
 
@@ -241,12 +241,12 @@ This produces `dist\WTMonitorTerminal\` with only the exe and `_internal`; it do
 The current fork uploads the following three files from `dist\` directly to its GitHub Release:
 
 - `dist\WTMonitorTerminal.rar`: full program archive (top-level `WTMonitorTerminal\`, containing `WTMonitorTerminal.exe` and `_internal\`), without `data\maps`.
-- `dist\maps.rar`: separate map pack (top-level `maps\`, to be extracted into `data\` under the program folder).
+- `dist\maps.zip`: separate map pack (top-level `maps\`, to be extracted into `data\` under the program folder).
 - `dist\dma_map_config.json`: data-link map pairing and bounds.
 
 Before publishing, verify that the three files come from a trustworthy build and that they contain no real `net_client.json`, personal `config.yaml`, `data\`, `data\net_client.id`, diagnostics, or personal schemes. `.gitignore` only affects Git and does not sandbox manual archives: do not zip the whole working directory. This fork publishes no automatic or lightweight update packages; list each asset's SHA-256 in the Release notes.
 
-`tools\build_share.py` still provides the upstream isolated ZIP pipeline for when it is needed; it is not the generator for the current RAR release assets. If you use it:
+`tools\build_share.py` still provides the upstream isolated ZIP pipeline for when it is needed; it is not the generator for the current release assets. If you use it:
 
 ```powershell
 .\.venv\Scripts\python.exe tools\build_share.py --tag YYYYMMDD
@@ -279,10 +279,10 @@ The source is licensed under [PolyForm Noncommercial License 1.0.0](LICENSE); co
 
 **No live data?** Check that War Thunder is running, the local interface on port 8111 is reachable, and a data-bearing session is active. Set your in-game nickname for friend/enemy identification.
 
-**Unknown publisher warning?** The build is not code-signed. The Release notes list SHA-256 hashes for the RAR assets; compare your download against them. A matching hash verifies integrity, not publisher identity.
+**Unknown publisher warning?** The build is not code-signed. The Release notes list SHA-256 hashes for the release assets; compare your download against them. A matching hash verifies integrity, not publisher identity.
 
 **How do I upgrade?** Download the new `WTMonitorTerminal.rar`, close the old program, extract it to a new folder, and copy your old `config.yaml` and `data`. No online update package is published for this repository.
 
-**What about maps?** The map library is published separately as `maps.rar`, not inside `WTMonitorTerminal.rar`. Extract it into `data\` to create `data\maps`, keeping your existing `data\schemes` and other personal data.
+**What about maps?** The map library is published separately as `maps.zip`, not inside `WTMonitorTerminal.rar`. Extract it into `data\` to create `data\maps`, keeping your existing `data\schemes` and other personal data.
 
 **Bug reports?** Include version, steps, expected behaviour, and screenshots. Check for your nickname, local network addresses, the `net_client.json` key, or other personal information before sharing configs or screenshots.
