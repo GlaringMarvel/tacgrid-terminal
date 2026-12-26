@@ -942,6 +942,11 @@ class LinkMap(QObject):
                     map_info=info,
                 )
 
+            elif info == v._radio_info:
+
+                # 源图更新期间网格会暂时隐藏，配对图参数未变时也要重新判断显隐。
+                self.grid.sync()
+
             else:
 
                 v.set_map_info(info)

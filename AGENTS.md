@@ -1,7 +1,7 @@
 # WTMonitorTerminal — Agent 开发指南
 
 > 本文件是本仓库唯一的开发引导。改代码前先看“硬规则”，再用“功能 → 文件 + 符号”定位。
-> 快照：2026-12-25。内容按当前工作树源码核对，**不写行号**。旧 `docs/` 已合并并移除，需要历史材料时看仓库外的清理备份。
+> 快照：2026-12-26。内容按当前工作树源码核对，**不写行号**。旧 `docs/` 已合并并移除，需要历史材料时看仓库外的清理备份。
 > 本仓库是 Fish-Fy/WTmonitorTerminal 的非官方分支，由 GlaringMarvel 维护；程序内部名称与 Release 附件仍沿用 `WTMonitorTerminal`。
 > 环境准备、运行文件布局、源码构建和发布方式见 [README.md](README.md)；本文件负责“代码在哪、怎么改、别踩什么”。
 
@@ -13,7 +13,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 - 8111 路线和可选数据链路线**同时运行**：数据链开关不停止 8111 的采集与地图/对局逻辑。
 - 不注入游戏、不读游戏内存、不改游戏文件；能显示什么取决于数据源给什么。代码许可为 PolyForm Noncommercial 1.0.0。
 - C++ 数据链后端不在本仓库；本文件只描述前端能核实的协议和实现，不把外部后端内部细节当事实。
-- 数据链网络层有 `tests/` 下的协议/会话回归（标准库 unittest，直接加载 `src/ui/dma_mode/net`，不需要 PySide6）：`python -m unittest discover -s tests -v`。其余模块仍没有常规单元测试或 CI。`tools/public_smoke.py` 是发布构建用的隔离自检；它的 `run()` 会改写真实 `config.yaml` 的昵称，不要在本工作树直接调用。该文件没有 `__main__` 入口，直接执行 `python tools/public_smoke.py` 不会跑自检。
+- `python -m unittest discover -s tests -v` 覆盖数据链网络协议、会话和配对地图网格。网络测试直接加载 `src/ui/dma_mode/net`，不需要 PySide6。网格测试使用 Qt 离屏窗口，未安装 PySide6 时跳过。当前没有 CI。`tools/public_smoke.py` 是发布构建用的隔离自检，调用 `run()` 会改写真实 `config.yaml` 的昵称，不要在本工作树直接调用。该文件没有 `__main__` 入口，直接执行 `python tools/public_smoke.py` 不会跑自检。
 - `data/maps`、`.venv`、`build`、`dist` 等是本地数据/构建产物，不随 Git 提交；见 README 的布局说明。
 
 ## 1. 硬规则（违反容易出问题）
@@ -177,6 +177,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 - 完全模式用 `row_key` 复用本人位置过渡，`Layer.paint` 读取 `PlayerFollow.fraction` 对齐视角。重新匹配时 `Motion.snap` 只截断本人旧路径。8111 子模式、零编号和缺少路径时直接用本帧投影。视角由 UI 线程在绘制外更新，禁止在绘制或页面回调中另取快照。
 - 手动暂停从最后一次有效滚轮、实际拖动松手或查看整图计时。切换子模式、同图刷新、临时失去本人和窗口重排保留期限。新局、换图或边界变化、进入规划、关闭跟随或数据链时重置。回位使用固定起点和最新目标，用户操作可立即中断。
 - 数据链网格只用已配对的当前显示图 `target.info`，要求 8111 在线且网格有效。配对图临时边界、无关图不补网格。数据链断流与网格无关。裁切锁由 `_crop_applied` 记录，禁用网格不能动裁切锁或清空无线电坐标。数据链运行时隐藏旧 `_fixed_grid`，退出后恢复原裁切网格。
+- 8111 新源图信息先到时，`MainWindow._on_map_info` 会暂时隐藏网格。源图到达后，若 `LinkMap.sync` 复用桌面底图且 `target.info` 未变，仍须调用 `MapGrid.sync()` 重新判断显隐，因为 `MapView.set_map_info` 会跳过相同参数。
 - `MapGrid` 按原始世界网格与底图交集绘线，用视口逻辑像素绘制原行列号与水平米制标尺。不能用裁切时平移过的 `map_grid_bounds` 重新编号。滚动时触发视口重绘以免编号拖影。
 
 ## 6. 常见改动路线
@@ -203,7 +204,8 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 - **构建/发布已知缺口**：当前分支的 GitHub Release 直接上传 `dist/` 下的 `WTMonitorTerminal.rar`、`maps.zip`、`dma_map_config.json`，不经过 `tools/build_share.py`；发布前须核对三个附件来自可信构建且不含个人配置/数据。上游 `tools/build_share.py` 的 assets 白名单只复制 `app.ico`、字体/OFL（带 `--version` 时才另复制 `install_update.ps1`），不复制 `assets/datalink/*.svg`；也不包 `dma_map_config.json`、`config.example.yaml`、项目根 `LICENSE` 或 `net_client` 模板。`--include-maps` 会把 `data/maps` 中所有合格场景（含无 `public_level` 的 `map_*`）打进完整包，并不产独立地图包。当前分支不上传 `-Update-` / 轻量更新包；正式发布数据链前，先补这些资源或明确限制。本轮不改发布工具，也未实际构建验证。
 - **不要用 `--version` 给当前发布编号**：`build_share.py` 带 `--version` 会生成 `update-version.txt`、`install_update.ps1` 和 Update/Light 包，使冻结版启用更新入口；而 `src/updater.py` 的 `REPOSITORY` / `GITEE_REPO` 常量仍指向旧发布源。当前分支不发布 Update/Light 包，构建时不传 `--version` 或 `--light-base`。
 - **PyInstaller/静态资源**：`wt_terminal.spec` 与 `build_share.py` exclude 了 numpy、QtWebEngine、QtQuick、QtQml 等；新功能用到时可能“源码能跑、打包崩”。`src/web/static/*` 必须重新打包才会进 exe。`build_share.py` 依赖 PyInstaller 私有 API；当前本机为 6.22.3，勿随意升级。
-- **测试/自检陷阱**：数据链网络层回归在 `tests/`（`python -m unittest discover -s tests -v`），其它模块仍没有常规测试目录；调用 `tools/public_smoke.py::run()` 会改写真实 `config.yaml` 的昵称，只应在隔离副本中通过 `public_launcher --self-test` 或 `run()` 使用；该脚本直接执行不会自动跑自检。`build_share.py` 在隔离副本里跑自测，但修改发布工具后仍应先构建并查看校验报告（本轮未做）。
+- **离屏地图回归**用 `tests/test_map_grid.py`，使用临时地图库并停用游戏轮询和数据链连接。单跑网络回归可用 `python -m unittest discover -s tests -p "test_net_*.py" -v`。
+- **发布自检**只能在隔离副本中通过 `public_launcher --self-test` 或 `tools/public_smoke.py::run()` 使用，因为自检会改写真实 `config.yaml` 的昵称。该脚本直接执行不会自动跑自检。`build_share.py` 在隔离副本里跑自测，修改发布工具后仍应先构建并查看校验报告。
 - **编码/换行**：`打包.bat` 是 GBK+CRLF，其余文本是 UTF-8；有若干文件原为 CRLF（如 `启动终端.bat`、`requirements.txt`）；不要做批量编码/换行转换，也不要让编辑器改写。`.gitattributes` 用 `* -text` 保留原始字节。
 - **未落盘/只运行期**：`AlertPanel` 的音效路径、`MapView` 的 `player_trail`/`own_deaths`/`follow_player` 等开关不是都进 `ui_state.json`；改持久化前先看 `UiPrefs` 与实际 setter，不要擅自“统一”。旧反馈功能已在 `MainWindow` 中注释保留，不要误删或误恢复。
 - **发布工具/数据**：`data/maps` 是本地运行数据和发布地图库的关键输入，不能当普通缓存删除；当前仓库不能从零一键重建全部地图（地图同步工具依赖 `.tmp/map-sync` 前置文件）。`data/statics.json`、`data/diagnostic/`、`data/ui_state.json`、`data/net_client.id` 含个人/对局派生信息，不入库不发布。
