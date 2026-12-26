@@ -62,6 +62,8 @@ class DmaModeController:
         self.net = NetClient(
             root=self.win.root,
             data_root=self.win.data_root,
+            # 上报当前游戏昵称，供 Hub 按玩家匹配房间并计算绝对阵营视角
+            nick_provider=lambda: self.win.cfg.identity.my_nick,
         )
 
         QApplication.instance().aboutToQuit.connect(

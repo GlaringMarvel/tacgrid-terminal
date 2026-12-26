@@ -13,7 +13,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 - 8111 路线和可选数据链路线**同时运行**：数据链开关不停止 8111 的采集与地图/对局逻辑。
 - 不注入游戏、不读游戏内存、不改游戏文件；能显示什么取决于数据源给什么。代码许可为 PolyForm Noncommercial 1.0.0。
 - C++ 数据链后端不在本仓库；本文件只描述前端能核实的协议和实现，不把外部后端内部细节当事实。
-- 没有常规单元测试目录或 CI。`tools/public_smoke.py` 是发布构建用的隔离自检；它的 `run()` 会改写真实 `config.yaml` 的昵称，不要在本工作树直接调用。该文件没有 `__main__` 入口，直接执行 `python tools/public_smoke.py` 不会跑自检。
+- 数据链网络层有 `tests/` 下的协议/会话回归（标准库 unittest，直接加载 `src/ui/dma_mode/net`，不需要 PySide6）：`python -m unittest discover -s tests -v`。其余模块仍没有常规单元测试或 CI。`tools/public_smoke.py` 是发布构建用的隔离自检；它的 `run()` 会改写真实 `config.yaml` 的昵称，不要在本工作树直接调用。该文件没有 `__main__` 入口，直接执行 `python tools/public_smoke.py` 不会跑自检。
 - `data/maps`、`.venv`、`build`、`dist` 等是本地数据/构建产物，不随 Git 提交；见 README 的布局说明。
 
 ## 1. 硬规则（违反容易出问题）
@@ -21,7 +21,9 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 1. **保持只读边界**：8111 接口只读；不注入、不读游戏内存、不改游戏文件。数据链前端走明文 TCP（`asyncio.open_connection`，无 TLS），`client_key` 在握手时发送；只在可信网络使用，不要把它描述成已加密。更新器的 HTTPS 约束见第 11 条。
 2. **数据链开关控制界面和地图**。`DmaModeController.__init__` 创建并启动 `NetClient`，`aboutToQuit` 调用 `NetClient.stop()`。不要在开关回调里启停网络。总开关开启时，两种子模式均停用原 8111 跟随，8111 采集照常运行。`LinkMap.active` 的条件是 `win.dma_mode.enabled and not win._map_locked`。
 3. **线程和快照边界**。Qt 控件与绘制只在 UI 线程。网络线程只产不可变 `DataSnapshot`，经 `NetClient` 的锁接口读取，不碰 Qt。`LinkMap.tick()` 依次执行 `get_latest_snapshot → PlayerDirectory.accept → Layer.update → PlayerLayer.sync → Layer.sync_motion → PlayerFollow.sync`。每次只取一次快照，目录、图层、本人识别和跟随共用同一帧。
-4. **数据链协议 v2 不能单边改**：`src/ui/dma_mode/net/protocol.py` 的 `VERSION=2`、`SNAP_HEADER`、`ENTITY_BASE/AIR`、`OBJECT_ROW`、`META` 布局和 flags 与外部 C++ 后端一一对应。记录长度由 `AIR_MODE` 决定（玩家/载具 33/45 B，弹药 34 B）；`KEYFRAME`（flag 0x01）解析成 `DataSnapshot.keyframe`，前端目前不消费它，不能据此清 META；正式流与降级流各用独立 `Decoder`。改协议必须前后端同时改。
+4. **数据链协议 v2/v3 不能单边改**（线格式真值是仓库外的 `AGY-WIRE-SPEC.md`）：`src/ui/dma_mode/net/protocol.py` 的 `VERSION_V2/VERSION_V3`、`SNAP_HEADER`、`ENTITY_BASE/AIR`、`OBJECT_ROW`、`META` 布局和 flags 必须逐字节对齐。v2 记录为头 33 B、陆战实体 33 B、空战实体 45 B、弹药 34 B；v3 在每条记录末尾追加 `observer_count u8 + confidence_flags u8`，对应 35/47/36 B，解析进 `EntityRow`/`ObjectRow` 的 `observer_count`、`confidence_flags`（v2 为 `None`），`DataSnapshot.version` 记录 SNAP 内部头版本。`Decoder(version=协商版本)` 校验版本；`feed(kind, payload, flags)` 按外层帧头 `flags & 0x80` **逐帧**决定是否解压 `u32 LE raw_len + 裸 LZ4 block`（`decompress_lz4_block`：优先 `lz4.block`，未安装时纯 Python 兜底；先校验 `1 <= raw_len <= 262144`）。`Wire.receive` 返回 `(kind, flags, payload)`。`parse_text` 只按字面空格切分并跳过连续空格，同名键首次出现生效。`KEYFRAME`（flag 0x01）解析成 `DataSnapshot.keyframe`，前端不据此清 META；正式流与降级流各用独立 `Decoder`。改协议必须前后端同时改。
+
+   **协商与昵称**：`Session` 优先 `Hello v=3 [lz4=1] [nick=…]`；旧 Hub 返回 Bye `code=1`（BadVersion）时自动降级 `v=2` 立即重连，只有 v2 也被拒才是永久失败。`Welcome` 回显决定 `protocol_version` 与 `lz4_enabled`；v3 的 `DataHello` 必须带 `lz4=1` 并校验 `DataAck v=3`。`nick`/`Stats.nick` 用 `encode_nick`（RFC 3986 百分号编码：空格 `%20`，字面 `+` 保留），由 `NetClient(nick_provider=…)` ← `DmaModeController` 读取 `cfg.identity.my_nick`；昵称变化时 `Session._sync_nick` 发 `Stats nick=…`，Hub 会切房并强制关键帧。协商结果显示在 `NetworkStatus.protocol_version/lz4` 与 `DmaPage`。
 5. **连续性身份只认 `entity_id`**：`map_tracks.row_key()` 是唯一身份入口；`slot` 只用于 META 查询，`rev` 只校验静态文本。0 编号只能用当帧临时键，不跨帧、不标记、不生成残影。`Layer.update` 发现 `seq` 回退时重建 `Tracks` 并重置 `PlayerLayer`；`PlayerDirectory.accept` 同时清空 `marks` 并递增 `epoch`。
 6. **状态和坐标语义**：`EntityRow.state == 0` 为存活，非 0 一律按死亡；有效快照里玩家行消失表示离局，不能据此补阵亡叉。`pos`/`vel`/`air_vel` 三连值的索引 1 是竖直轴；地图投影用索引 0、2。缺省值用 `None` 表示，不能用真值判断“缺失”。
 7. **实时图标与残影共用 `map_tracks.drawable()`**：存活、零坐标过滤、类型缺失的判断只改这一处。残影只针对“编号仍在当前快照、存活、敌方、本帧不可绘制且有最后有效位置”的单位；编号缺席、阵亡、0 编号、友军都不生成残影。不要恢复旧文档里“行消失生成残影/全空批量保护”的口径。
@@ -54,7 +56,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 ### 2.2 数据链路线
 
 ```text
-外部数据链后端（心跳口 + 数据口，协议 v2）
+外部数据链后端（心跳口 + 数据口，协议 v2/v3；优先 v3+LZ4，旧 Hub 自动回退 v2）
   → ui/dma_mode/net/client.py::NetClient（守护线程 + 内层 asyncio + 一把锁）
       → net/session.py::Session（鉴权、选服、正式流、降级、10 s 宽限、3 s 数据过期）
       → net/protocol.py::Decoder（META 缓存 + SNAP 解码）→ 不可变 DataSnapshot
@@ -78,9 +80,10 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 
 ### 2.4 数据链最小契约（前端可核实）
 
-- TCP 帧：小端 `u32 body_len + u8 type + u8 flags + payload`；`MAX_BODY=262144`。`DataSnapshot` 是不可变 NamedTuple，字段为 `seq / mode / mode_version / air_mode / fallback / keyframe / backend_time / received_time / players / units / rockets / bombs`。
-- `EntityRow`：`slot, entity_id, rev, enemy, state, flags, pos, yaw, air_vel, reload, protect, super_time, player_id, vehicle_id, vehicle_type`；`ObjectRow`：`slot, entity_id, rev, pos, vel, id`。`player_id`/`vehicle_id`/`vehicle_type` 只有对应 META 的 `rev` 相等才挂上。
-- 标志位 `AIR_VEL_KNOWN / SUPER_TIME_KNOWN / YAW_KNOWN / RELOAD_KNOWN / PROTECT_KNOWN` 决定可选字段为值或 `None`；`air_vel` 还要求 `AIR_MODE` 成立。`KEYFRAME` 只被解析成 `DataSnapshot.keyframe`，前端当前不消费，也不清 META 缓存。
+- TCP 帧：小端 `u32 body_len + u8 type + u8 flags + payload`；`MAX_BODY=262144`。`Wire.receive` 返回 `(kind, flags, payload)`。`DataSnapshot` 是不可变 NamedTuple，字段为 `seq / mode / mode_version / air_mode / fallback / keyframe / backend_time / received_time / players / units / rockets / bombs / version`（`version` 有默认值 2）。
+- `EntityRow`：`slot, entity_id, rev, enemy, state, flags, pos, yaw, air_vel, reload, protect, super_time, player_id, vehicle_id, vehicle_type, observer_count, confidence_flags`；`ObjectRow`：`slot, entity_id, rev, pos, vel, id, observer_count, confidence_flags`。`player_id`/`vehicle_id`/`vehicle_type` 只有对应 META 的 `rev` 相等才挂上；v3 的 `confidence_flags` 位 `0x01=Stale`、`0x02=Extrapolated`，v2 的 v3 字段为 `None`。前端目前只解析并保留这两个字段，尚未改变图标/过滤行为。
+- 标志位 `AIR_VEL_KNOWN / SUPER_TIME_KNOWN / YAW_KNOWN / RELOAD_KNOWN / PROTECT_KNOWN` 决定可选字段为值或 `None`；`air_vel` 还要求 `AIR_MODE` 成立。`KEYFRAME` 只被解析成 `DataSnapshot.keyframe`，前端当前不消费，也不清 META 缓存。外层帧 `0x80` 是逐帧的 LZ4 标志，**不是**“v3 必压缩”；未压缩的 v3 帧与 v2 帧同样走 `flags=0` 路径。
+- 协商：`Session` 先用 `Hello v=3 lz4=1`；`Welcome` 回显 `v=3` 才启用 v3/LZ4，回 `v=2` 或旧 Hub `Bye code=1` 时使用 v2；`DataHello` 的 `v`/`lz4` 跟随 HB 会话，v3 的 `DataAck` 必须回 `v=3`。真实 Hub 同时支持 v2 与 v3；v3 解压优先用 `lz4>=4.3`（`requirements.txt`；`tools/build_share.py` 许可证清单已登记），未安装时自动用纯 Python 兜底。
 - `player_info.angle(yaw) = (90 - yaw * 360 / 65536) % 360`。普通载具图标不旋转；无人机按 yaw 旋转；弹药按水平速度方向旋转；超视野箭头按当前屏幕方向计算。`Motion` 只平滑位置（100 ms 线性），不预测、不平滑角度。
 - META 按 `(section, slot)` 缓存；降级流只接受玩家段。`Session` 心跳断开保留正式流 10 s；心跳 5 s 无 PONG 判死；数据 3 s 无新 `seq` 判过期。
 
@@ -200,7 +203,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 - **构建/发布已知缺口**：当前分支的 GitHub Release 直接上传 `dist/` 下的 `WTMonitorTerminal.rar`、`maps.zip`、`dma_map_config.json`，不经过 `tools/build_share.py`；发布前须核对三个附件来自可信构建且不含个人配置/数据。上游 `tools/build_share.py` 的 assets 白名单只复制 `app.ico`、字体/OFL（带 `--version` 时才另复制 `install_update.ps1`），不复制 `assets/datalink/*.svg`；也不包 `dma_map_config.json`、`config.example.yaml`、项目根 `LICENSE` 或 `net_client` 模板。`--include-maps` 会把 `data/maps` 中所有合格场景（含无 `public_level` 的 `map_*`）打进完整包，并不产独立地图包。当前分支不上传 `-Update-` / 轻量更新包；正式发布数据链前，先补这些资源或明确限制。本轮不改发布工具，也未实际构建验证。
 - **不要用 `--version` 给当前发布编号**：`build_share.py` 带 `--version` 会生成 `update-version.txt`、`install_update.ps1` 和 Update/Light 包，使冻结版启用更新入口；而 `src/updater.py` 的 `REPOSITORY` / `GITEE_REPO` 常量仍指向旧发布源。当前分支不发布 Update/Light 包，构建时不传 `--version` 或 `--light-base`。
 - **PyInstaller/静态资源**：`wt_terminal.spec` 与 `build_share.py` exclude 了 numpy、QtWebEngine、QtQuick、QtQml 等；新功能用到时可能“源码能跑、打包崩”。`src/web/static/*` 必须重新打包才会进 exe。`build_share.py` 依赖 PyInstaller 私有 API；当前本机为 6.22.3，勿随意升级。
-- **测试/自检陷阱**：没有常规测试目录；调用 `tools/public_smoke.py::run()` 会改写真实 `config.yaml` 的昵称，只应在隔离副本中通过 `public_launcher --self-test` 或 `run()` 使用；该脚本直接执行不会自动跑自检。`build_share.py` 在隔离副本里跑自测，但修改发布工具后仍应先构建并查看校验报告（本轮未做）。
+- **测试/自检陷阱**：数据链网络层回归在 `tests/`（`python -m unittest discover -s tests -v`），其它模块仍没有常规测试目录；调用 `tools/public_smoke.py::run()` 会改写真实 `config.yaml` 的昵称，只应在隔离副本中通过 `public_launcher --self-test` 或 `run()` 使用；该脚本直接执行不会自动跑自检。`build_share.py` 在隔离副本里跑自测，但修改发布工具后仍应先构建并查看校验报告（本轮未做）。
 - **编码/换行**：`打包.bat` 是 GBK+CRLF，其余文本是 UTF-8；有若干文件原为 CRLF（如 `启动终端.bat`、`requirements.txt`）；不要做批量编码/换行转换，也不要让编辑器改写。`.gitattributes` 用 `* -text` 保留原始字节。
 - **未落盘/只运行期**：`AlertPanel` 的音效路径、`MapView` 的 `player_trail`/`own_deaths`/`follow_player` 等开关不是都进 `ui_state.json`；改持久化前先看 `UiPrefs` 与实际 setter，不要擅自“统一”。旧反馈功能已在 `MainWindow` 中注释保留，不要误删或误恢复。
 - **发布工具/数据**：`data/maps` 是本地运行数据和发布地图库的关键输入，不能当普通缓存删除；当前仓库不能从零一键重建全部地图（地图同步工具依赖 `.tmp/map-sync` 前置文件）。`data/statics.json`、`data/diagnostic/`、`data/ui_state.json`、`data/net_client.id` 含个人/对局派生信息，不入库不发布。

@@ -211,12 +211,24 @@ class DmaPage(QScrollArea):
         else:
             source = "等待数据"
 
+        protocol = (
+            f"v{status.protocol_version}"
+            if status.protocol_version
+            else "—"
+        )
+        compression = (
+            ("LZ4 块" if status.lz4 else "无压缩")
+            if status.protocol_version
+            else "—"
+        )
+
         self.connection_text.setText(
             "\n".join([
                 f"运行状态　{status.status_text}",
                 f"心跳连接　{heartbeat}",
                 f"心跳延迟　{ping}",
                 f"数据来源　{source}",
+                f"下行协议　{protocol}　压缩　{compression}",
                 f"当前服务器　{server_id}",
                 f"服务器数量　{len(status.servers)}",
             ])
@@ -232,6 +244,7 @@ class DmaPage(QScrollArea):
 
             lines.extend([
                 f"快照序号　{snapshot.seq}",
+                f"快照版本　v{snapshot.version}",
                 f"后端模式　{snapshot.mode}",
                 f"模式版本　{snapshot.mode_version}",
                 f"扩展记录　{'开启' if snapshot.air_mode else '关闭'}",

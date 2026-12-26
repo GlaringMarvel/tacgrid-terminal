@@ -70,6 +70,10 @@ class NetworkStatus(NamedTuple):
 
     servers: tuple[ServerInfo, ...] = ()
 
+    # 当前协商结果：protocol_version 为 0 表示尚未握手；lz4 表示 v3 下行已开启压缩。
+    protocol_version: int = 0
+    lz4: bool = False
+
 
 def parse_servers(text: str) -> tuple[ServerInfo, ...]:
     """解析 WELCOME 的 srv 字段：`id,host,port,quota,load` 用 ; 分隔。"""
@@ -144,12 +148,20 @@ class Session:
         降级流 fb_state      —— 正式流全挂时，在心跳连接上接收仅玩家段的 SNAP
     """
 
-    def __init__(self, cfg: NetConfig, publish):
+    def __init__(self, cfg: NetConfig, publish, nick_provider=None):
 
         self.cfg = cfg
         self.publish = publish
+        # 返回当前游戏昵称；提供时通过 Hello/Stats 的 nick 字段上报 Hub 做玩家房间路由。
+        self.nick_provider = nick_provider
 
         self.wire = p.Wire()
+
+        # 协议协商状态：优先 v3+LZ4；旧 Hub 回 BadVersion 时降级为 v2 重连。
+        self.protocol_version = p.VERSION_V3
+        self.lz4_offer = True
+        self.lz4_enabled = False
+        self.announced_nick = ""
 
         # 心跳连接
         self.hb_task = None
@@ -197,6 +209,37 @@ class Session:
         self.byte_rate = 0
 
         self.last_error = ""
+
+    # ---- 玩家昵称（Hello/Stats 的 nick 字段）----
+
+    def _nick(self) -> str:
+        """读取当前游戏昵称；未配置或读取失败时返回空串。"""
+
+        if self.nick_provider is None:
+            return ""
+
+        try:
+            value = self.nick_provider()
+        except Exception:
+            return ""
+
+        return value.strip() if isinstance(value, str) else ""
+
+    def _sync_nick(self) -> None:
+        """昵称变化时发 Stats 上报；Hub 会切换玩家房间、重置 revCache 并下发关键帧。"""
+
+        nick = self._nick()
+
+        if not nick or self.hb_writer is None:
+            return
+
+        encoded = p.encode_nick(nick)
+
+        if encoded == self.announced_nick:
+            return
+
+        p.send_frame(self.hb_writer, p.STATS, nick=encoded)
+        self.announced_nick = encoded
 
     # ---- 网络线程主循环 ----
 
@@ -317,6 +360,8 @@ class Session:
         now = clock()
 
         try:
+            self._sync_nick()
+
             # 后端心跳空闲超时是 5 秒，超过说明连接已经半死
             if now - self.last_pong >= 5.0:
                 raise TimeoutError()
@@ -367,7 +412,10 @@ class Session:
                 and self.fb_state == "off"
             ):
 
-                self.fb_decoder = p.Decoder(fallback=True)
+                self.fb_decoder = p.Decoder(
+                    fallback=True,
+                    version=self.protocol_version,
+                )
                 self.fb_state = "waiting"
 
                 p.send_frame(self.hb_writer, p.FB_ON)
@@ -390,6 +438,8 @@ class Session:
         """
 
         writer = None
+        requested = self.protocol_version
+        nick = self._nick()
 
         try:
             async with asyncio.timeout(3.0):
@@ -401,24 +451,46 @@ class Session:
 
                 self.verifying = True
 
-                p.send_frame(
-                    writer,
-                    p.HELLO,
-                    v=p.VERSION,
-                    key=self.cfg.key,
-                    cid=self.cfg.cid,
-                )
+                hello = {
+                    "v": requested,
+                    "key": self.cfg.key,
+                    "cid": self.cfg.cid,
+                }
+
+                # lz4 只在 v3 协商；nick 使用 RFC 3986 百分号编码（空格=%20，+ 原样）。
+                if requested == p.VERSION_V3 and self.lz4_offer:
+                    hello["lz4"] = "1"
+
+                if nick:
+                    hello["nick"] = p.encode_nick(nick)
+
+                p.send_frame(writer, p.HELLO, **hello)
 
                 await writer.drain()
 
-                _, payload = await self.wire.receive(
+                _, _, payload = await self.wire.receive(
                     reader, p.WELCOME
                 )
 
                 welcome = p.parse_text(payload)
 
-            if int(welcome["v"]) != p.VERSION:
+            accepted = int(welcome["v"])
+
+            if (
+                accepted not in (p.VERSION_V2, p.VERSION_V3)
+                or accepted > requested
+            ):
                 raise p.ServerError(1)
+
+            accepted_lz4 = (
+                accepted == p.VERSION_V3
+                and welcome.get("lz4") == "1"
+            )
+
+            negotiated_changed = (
+                accepted != self.protocol_version
+                or accepted_lz4 != self.lz4_enabled
+            )
 
             sid = welcome["sid"]
             token = welcome["tok"]
@@ -439,6 +511,13 @@ class Session:
                 self.changed_at = None
                 self.previous_server = None
 
+            elif negotiated_changed:
+
+                # 协商结果变化（如重连时 Hub 升级到 v3）：旧版本解码器/快照作废。
+                await self._discard_data()
+                self.last_seq = None
+                self.changed_at = None
+
             elif self.grace_until and clock() >= self.grace_until:
 
                 await self._discard_data()
@@ -447,10 +526,15 @@ class Session:
             self.token = token
             self.ttl = ttl
 
+            # 以 Welcome 回显为准：v3 可能不带 lz4=1（服务器未开启压缩）。
+            self.protocol_version = accepted
+            self.lz4_enabled = accepted_lz4
+
             self.servers = servers
 
             self.hb_writer = writer
             self.hb_interval = interval / 1000.0
+            self.announced_nick = p.encode_nick(nick) if nick else ""
 
             self.last_pong = clock()
             self.next_ping = 0.0
@@ -469,7 +553,7 @@ class Session:
 
             while True:
 
-                kind, payload = await self.wire.receive(
+                kind, flags, payload = await self.wire.receive(
                     reader,
                     p.PONG,
                     p.CTRL,
@@ -516,7 +600,7 @@ class Session:
 
                     # 降级数据走心跳连接；正式流一建立就忽略（避免两路数据打架）
                     snapshot = self.fb_decoder.feed(
-                        kind, payload
+                        kind, payload, flags
                     )
 
                     if snapshot is not None:
@@ -534,6 +618,41 @@ class Session:
 
     async def _heartbeat_lost(self, exc: Exception) -> None:
         """心跳断开：清连接状态、决定是否保留正式流、安排退避重连。"""
+
+        # 旧 Hub 不认识 v=3：Bye code=1 只意味着版本不支持，降级为 v2 后立即重试。
+        # v2 仍被拒绝（或收到 BadKey 等）才交给 _note_error 按永久错误处理。
+        if (
+            isinstance(exc, p.ServerError)
+            and exc.code == 1
+            and self.protocol_version == p.VERSION_V3
+        ):
+            log.warning("数据链：服务器不支持协议 v3，回退 v2 重试")
+
+            task = self.hb_task
+            self.hb_task = None
+            self.hb_writer = None
+            self.verifying = False
+            self.ping = None
+            self.fb_state = "off"
+            self.fb_decoder = None
+            self.announced_nick = ""
+
+            self.protocol_version = p.VERSION_V2
+            self.lz4_offer = False
+            self.lz4_enabled = False
+
+            await self._discard_data()
+            await cancel_task(task)
+
+            self.sid = None
+            self.token = None
+            self.last_seq = None
+            self.changed_at = None
+            self.grace_until = 0.0
+            self.retry_count = 0
+            self.last_error = ""
+            self.next_heartbeat = clock()
+            return
 
         self._note_error(exc)
 
@@ -594,15 +713,20 @@ class Session:
             p.send_frame(
                 writer,
                 p.DHELLO,
-                v=p.VERSION,
                 sid=self.sid,
                 tok=self.token,
                 srv=server.id,
+                v=self.protocol_version,
+                **(
+                    {"lz4": "1"}
+                    if self.protocol_version == p.VERSION_V3 and self.lz4_enabled
+                    else {}
+                ),
             )
 
             await writer.drain()
 
-            _, payload = await self.wire.receive(
+            _, _, payload = await self.wire.receive(
                 reader, p.DACK
             )
 
@@ -610,6 +734,10 @@ class Session:
 
             if fields.get("ok") != "1":
                 raise p.ServerError(int(fields.get("code", 5)))
+
+            # v3 的 DataAck 追加 v=3（可选 lz4=1）；v2 没有该字段。
+            if self.protocol_version == p.VERSION_V3 and fields.get("v") != "3":
+                raise ValueError("DataAck 协议版本错误")
 
             latency = (clock() - started) * 1000.0
 
@@ -632,13 +760,13 @@ class Session:
 
             while True:
 
-                kind, payload = await self.wire.receive(
+                kind, flags, payload = await self.wire.receive(
                     reader,
                     p.META,
                     p.SNAP,
                 )
 
-                snapshot = decoder.feed(kind, payload)
+                snapshot = decoder.feed(kind, payload, flags)
 
                 if (
                     snapshot is not None
@@ -719,7 +847,7 @@ class Session:
 
             for server, reader, writer, acknowledged in candidates:
 
-                decoder = p.Decoder()
+                decoder = p.Decoder(version=self.protocol_version)
                 self.waiting_first = True
 
                 try:
@@ -908,6 +1036,8 @@ class Session:
             last_snapshot_age=age,
             last_error=self.last_error,
             servers=servers,
+            protocol_version=self.protocol_version if (hb or data) else 0,
+            lz4=self.lz4_enabled if (hb or data) else False,
         )
 
         self.publish(status, snapshot)

@@ -31,10 +31,12 @@ class NetClient:
         -> _publish（网络线程持锁写）/ get_state（UI 线程持锁读）
     """
 
-    def __init__(self, root: Path, data_root: Path):
+    def __init__(self, root: Path, data_root: Path, nick_provider=None):
 
         self.root = root
         self.data_root = data_root
+        # 可选的当前游戏昵称来源（由界面层提供）；网络线程通过 Hello/Stats 上报 Hub。
+        self._nick_provider = nick_provider
 
         self._lock = threading.Lock()
 
@@ -183,7 +185,11 @@ class NetClient:
                 else:
 
                     try:
-                        session = Session(cfg, self._publish)
+                        session = Session(
+                            cfg,
+                            self._publish,
+                            nick_provider=self._nick_provider,
+                        )
 
                         asyncio.run(
                             session.run(self._wake)

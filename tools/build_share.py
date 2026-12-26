@@ -476,7 +476,7 @@ coll=COLLECT(exe,a.binaries,a.datas,strip=False,upx=False,name='WTMonitorTermina
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", licenses / "Python-LICENSE.txt")
     components = []
     for name in ("PySide6", "PySide6_Essentials", "PySide6_Addons", "shiboken6", "httpx", "httpcore",
-                 "PyYAML", "certifi", "anyio", "idna", "h11", "typing_extensions", "Pillow", "numpy",
+                 "PyYAML", "certifi", "anyio", "idna", "h11", "typing_extensions", "Pillow", "numpy", "lz4",
                  "winrt-runtime", "winrt-Windows.System", "winrt-Windows.Foundation",
                  "winrt-Windows.Foundation.Collections", "winrt-Windows.Storage.Streams"):
         dist = distribution(name)
