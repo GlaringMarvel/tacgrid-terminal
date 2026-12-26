@@ -1,7 +1,7 @@
 # WTMonitorTerminal — Agent 开发指南
 
 > 本文件是本仓库唯一的开发引导。改代码前先看“硬规则”，再用“功能 → 文件 + 符号”定位。
-> 快照：2026-12-19；内容按当前工作树源码核对，**不写行号**。旧 `docs/` 已合并并移除，需要历史材料时看仓库外的清理备份。
+> 快照：2026-12-25。内容按当前工作树源码核对，**不写行号**。旧 `docs/` 已合并并移除，需要历史材料时看仓库外的清理备份。
 > 本仓库是 Fish-Fy/WTmonitorTerminal 的非官方分支，由 GlaringMarvel 维护；程序内部名称与 Release 附件仍沿用 `WTMonitorTerminal`。
 > 环境准备、运行文件布局、源码构建和发布方式见 [README.md](README.md)；本文件负责“代码在哪、怎么改、别踩什么”。
 
@@ -19,8 +19,8 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 ## 1. 硬规则（违反容易出问题）
 
 1. **保持只读边界**：8111 接口只读；不注入、不读游戏内存、不改游戏文件。数据链前端走明文 TCP（`asyncio.open_connection`，无 TLS），`client_key` 在握手时发送；只在可信网络使用，不要把它描述成已加密。更新器的 HTTPS 约束见第 11 条。
-2. **数据链开关不是网络开关**：`DmaModeController.__init__` 创建并启动 `NetClient`；开关只改变界面显隐、`LinkMap` 和列表显隐。`NetClient.stop()` 由 `aboutToQuit` 收尾。不要把它挪进开关回调；`LinkMap.active` 的条件是 `win.dma_mode.enabled and not win._map_locked`。
-3. **线程和快照边界**：Qt 控件与绘制只在 UI 线程；网络线程只产不可变 `DataSnapshot`，经 `NetClient` 的锁接口读取，不碰 Qt。`LinkMap.tick()` 顺序固定：`get_latest_snapshot → PlayerDirectory.accept → Layer.update → PlayerLayer.sync → Layer.sync_motion`，三层必须使用同一帧。
+2. **数据链开关控制界面和地图**。`DmaModeController.__init__` 创建并启动 `NetClient`，`aboutToQuit` 调用 `NetClient.stop()`。不要在开关回调里启停网络。总开关开启时，两种子模式均停用原 8111 跟随，8111 采集照常运行。`LinkMap.active` 的条件是 `win.dma_mode.enabled and not win._map_locked`。
+3. **线程和快照边界**。Qt 控件与绘制只在 UI 线程。网络线程只产不可变 `DataSnapshot`，经 `NetClient` 的锁接口读取，不碰 Qt。`LinkMap.tick()` 依次执行 `get_latest_snapshot → PlayerDirectory.accept → Layer.update → PlayerLayer.sync → Layer.sync_motion → PlayerFollow.sync`。每次只取一次快照，目录、图层、本人识别和跟随共用同一帧。
 4. **数据链协议 v2 不能单边改**：`src/ui/dma_mode/net/protocol.py` 的 `VERSION=2`、`SNAP_HEADER`、`ENTITY_BASE/AIR`、`OBJECT_ROW`、`META` 布局和 flags 与外部 C++ 后端一一对应。记录长度由 `AIR_MODE` 决定（玩家/载具 33/45 B，弹药 34 B）；`KEYFRAME`（flag 0x01）解析成 `DataSnapshot.keyframe`，前端目前不消费它，不能据此清 META；正式流与降级流各用独立 `Decoder`。改协议必须前后端同时改。
 5. **连续性身份只认 `entity_id`**：`map_tracks.row_key()` 是唯一身份入口；`slot` 只用于 META 查询，`rev` 只校验静态文本。0 编号只能用当帧临时键，不跨帧、不标记、不生成残影。`Layer.update` 发现 `seq` 回退时重建 `Tracks` 并重置 `PlayerLayer`；`PlayerDirectory.accept` 同时清空 `marks` 并递增 `epoch`。
 6. **状态和坐标语义**：`EntityRow.state == 0` 为存活，非 0 一律按死亡；有效快照里玩家行消失表示离局，不能据此补阵亡叉。`pos`/`vel`/`air_vel` 三连值的索引 1 是竖直轴；地图投影用索引 0、2。缺省值用 `None` 表示，不能用真值判断“缺失”。
@@ -59,7 +59,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
       → net/session.py::Session（鉴权、选服、正式流、降级、10 s 宽限、3 s 数据过期）
       → net/protocol.py::Decoder（META 缓存 + SNAP 解码）→ 不可变 DataSnapshot
   → LinkMap.tick（QTimer 100 ms，UI 线程）
-      → PlayerDirectory.accept → Layer.update → PlayerLayer.sync → Layer.sync_motion
+      → PlayerDirectory.accept → Layer.update → PlayerLayer.sync → Layer.sync_motion → PlayerFollow.sync
   → MapView.drawForeground → Layer.paint（布局/残影/阵亡叉/图标/玩家信息/弹药/位置过渡）
 ```
 
@@ -73,7 +73,8 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 - `UpdateButton` 后台线程只做网络/磁盘，经 `SimpleQueue` 和 QTimer 回到 UI；当前发布约定不使用在线更新包。
 - `ChatTranslator(QThread)` 的翻译结果经 Qt 信号回 UI；关闭时 `MainWindow.closeEvent` 要等它退出。
 - `PhoneMirror` 的后台 HTTP 服务通过 `LiveBus` 交换数据；手机路由只读，POST/PUT/DELETE/PATCH 返回 405。
-- `LinkMap.timer` 100 ms；`Motion.timer` 33 ms 只重绘、不取网；`PlayerLayer.timer` 33 ms 做装填条补间。
+- `LinkMap.timer` 每 100 ms 取帧。`Motion.timer` 在实体移动时每 33 ms 重绘，完全模式的本人跟随复用此定时器推进视角，不额外取帧。`PlayerLayer.timer` 每 33 ms 做装填条补间。
+- `PlayerFollow.timer` 是按需启动的单次定时器，负责暂停到期及约 300 毫秒的回位。与图标和取帧回调共用 `_step`，只读已同步的快照。拖动中等松手，等待本人时不沿用失效目标。
 
 ### 2.4 数据链最小契约（前端可核实）
 
@@ -90,7 +91,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 | 根目录 | `main.py`：`app_root()`/`resource_root()`/`ensure_config()`/`main()`（启动顺序、内置底图迁移、`MainWindow`）。`wt_terminal.spec`：本地 PyInstaller 构建；`tools/build_share.py`：上游公开发布 ZIP 构建（当前分支 Release 附件来自 `dist/`）；`config.example.yaml`、`dma_map_config.json`、`net_client.example.json`、`requirements*.txt`。 |
 | `src/agent/` | `poller.py` 轮询中枢；`client.py` 8111 客户端；`mapimg.py` 底图缓存/元数据/地图库维护；`map_identity.py` 地图指纹；`live_maps.py` 实时地图登记/投影；`mapinfo.py`、`mapobj.py`、`mapstatics.py`、`task_layout.py` 地图与布局；`roster.py`、`hudmsg.py`、`events.py`、`battle.py` 名单/事件/战局；`alerts.py`、`threatwatch.py`、`radio_alerts.py`、`fuel.py`、`tickets.py`、`chat_translation.py`、`translation_services.py` 业务；`uiprefs.py` 偏好；`bundled_maps.py` 随包地图迁移。 |
 | `src/ui/` | `main_window.py` 总装；`map_view.py` 主地图；`map_library.py`/`task_filter.py` 地图库；`sidebar_settings.py` 设置页；`roster_panel.py`/`event_panel.py` 名单/事件；`overlay.py`/`combat_overlay.py`/`radio_overlay.py`/`alert_panel.py` 仪表与告警；`area_editor.py`/`area_items.py`/`scheme_path_item.py`/`share_scheme.py`/`scheme_picker.py` 规划；`theme.py`/`window_chrome.py`/`windows_frame.py`/`collapsible.py` 外壳；`phone_panel.py`/`update_controls.py`/`sfx.py` 等。 |
-| `src/ui/dma_mode/` | `controller.py`/`mode_switch.py`/`nav_buttons.py`/`pages.py` 开关与页面；`map_runtime.py` 数据链总控；`map_layer.py`/`map_tracks.py`/`map_overlay.py`/`map_page.py`/`map_catalog.py`/`map_hotkey.py` 地图与动态层；`player_info.py`/`player_layer.py`/`player_page.py` 玩家信息；`player_directory.py`/`player_list_panel.py` 玩家列表；`ammo_info.py`/`ammo_layer.py`/`ammo_page.py`/`map_motion.py` 弹药与平滑；`net/{config,protocol,session,client}.py` 网络。 |
+| `src/ui/dma_mode/` | `controller.py`/`mode_switch.py`/`nav_buttons.py`/`pages.py` 开关与页面。`map_runtime.py` 数据链总控，`player_follow.py` 跟随与视角切换，`map_grid.py` 独立网格。`map_layer.py`/`map_tracks.py`/`map_overlay.py`/`map_page.py`/`map_catalog.py`/`map_hotkey.py` 地图与动态层。`player_info.py`/`player_layer.py`/`player_page.py` 玩家信息，`player_directory.py`/`player_list_panel.py` 玩家列表。`ammo_info.py`/`ammo_layer.py`/`ammo_page.py`/`map_motion.py` 弹药与平滑。`net/{config,protocol,session,client}.py` 网络。 |
 | `src/store/` | `models.py` 方案/标点；`areas.py` 区域几何；`markers.py` 方案落盘；`scheme_edit.py` 编辑；`share_code.py`/`share_binary.py`/`share_text.py` 分享码。 |
 | `src/web/` | `server.py` 内嵌 HTTP；`broadcaster.py::LiveBus`；`desktop.py::PhoneMirror`；`copy.py` 手机文案；`firewall.py` 热点规则；`static/{index.html,app.js,style.css}`。 |
 | `tools/` | `build_share.py` 发布构建/隐私审计；`public_smoke.py`/`public_launcher.py` 自检与启动器；`import_public_maps.py`/`sync_public_maps.py`/`fetch_map_missions.py`/`audit_public_maps.py`/`check_map_crops.py` 地图维护。 |
@@ -115,12 +116,20 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 | 飞行仪表/姿态/燃油 | `ui/overlay.py::MapOverlay`；`agent/telemetry.py`；`agent/fuel.py::FuelEndurance`；`MapView.set_telemetry/set_attitude`；`ui/sidebar_settings.py` |
 | 手机镜像 | `ui/main_window.py::MainWindow._show_sidebar`；`ui/phone_panel.py::PhonePanel`；`web/desktop.py::PhoneMirror`；`web/broadcaster.py::LiveBus`；`web/server.py::MirrorServer`；`web/static/*`；`web/copy.py::_TEXT` |
 | 设置、语言、主题 | `ui/sidebar_settings.py::SidebarSettings`；`src/i18n.py::tr`；`src/locale_en.py::MESSAGES`；`src/locale_maps.py::MAP_NAMES`；`ui/theme.py::app_qss` |
+| 收起侧栏和窗口快捷键 | `MainWindow.toggle_sidebar/_sync_window_layout/_sync_right_visibility/_remember_workspace_split`、`FramelessWindow.add_view_button`、`MainWindow._add_view_action/sync_view_controls`。已有数据链绑定优先，更换地图键或玩家键时刷新窗口键和按钮提示。 |
+| 无边框全屏 | `MainWindow.toggle_fullscreen/_handle_escape`、`window_chrome.py::FramelessWindow.set_fullscreen/_place_view_controls/event`、`windows_frame.py::hit_test`、`map_page.py::PairButton.place`。全屏时将标题栏同一组按钮移到窗口右上角，鼠标离开后隐藏。 |
 | 更新/安装脚本 | `src/updater.py::check_latest/prepare/launch_installer/extract_update`；`ui/update_controls.py::UpdateButton`；`assets/install_update.ps1`。当前发布约定为三个 Release 附件（`WTMonitorTerminal.rar`、`maps.zip`、`dma_map_config.json`），不提供更新包。 |
 | 数据链开关/四页路由 | `ui/dma_mode/controller.py::DmaModeController.mount/_on_switch_toggled/_apply_enabled/_create_page`；`nav_buttons.py::DMA_TABS`；`mode_switch.py::DmaSwitch`；`pages.py::DmaPage` |
 | 数据链网络/重连/状态 | `net/client.py::NetClient.start/reconnect/stop/get_latest_snapshot/get_state/get_network_status`；`net/session.py::Session`；`net/protocol.py::Wire/Decoder`；`net/config.py::load_config/load_client_id` |
 | 数据链地图总控/选图/快捷键 | `ui/dma_mode/map_runtime.py::LinkMap.active/tick/sync/resume/pause/switch/set_mode/lost/choose/swap/set_hotkey/enter_library`；`map_page.py::MapPage`；`map_catalog.py::Catalog`；`map_hotkey.py::allow_key/occupied` |
+| 数据链模式的 8111 网格 | `LinkMap.display_target/grid`、`MainWindow._on_map_info`、`MapView._set_map_grid/_layout_fixed_crop/drawForeground/scrollContentsBy`、`ui/dma_mode/map_grid.py::MapGrid.sync/configure/paint/paint_labels`、`cells/scale_bar`、`MapPage.sync_options` |
 | 数据链动态层/残影/布局 | `map_tracks.py::Tracks.observe` + 模块函数 `drawable/row_key/options`；`map_layer.py::Layer.update/paint/set_mode/set_option` + 模块函数 `icon/draw_icon`；`map_overlay.py::Overlay`；`map_motion.py::Motion.push/position/retain_rows` |
 | 数据链玩家信息/展示圈/快捷键 | `player_info.py::FIELDS/options/active_fields/identify/lines/angle`；`player_layer.py::PlayerLayer.sync/circle/triangle/under/over/bar/eventFilter`；`player_page.py::PlayerPage` |
+| 桌面视角互斥 | `LinkMap.follow` → `player_follow.py::PlayerFollow.active/sync_view/stop_for_view_change`，`MapView.follow_8111_available/follow_8111_enabled/link_follow_active/fixed_crop_enabled/apply_view_mode/activity_fit_enabled`，`SidebarSettings.refresh`、`MainWindow._refresh_context` |
+| 数据链本人跟随 | `LinkMap.tick` → `PlayerFollow.sync/_target/_advance/reset` → `MapView.center_link_player`。投影见 `map_tracks.py::drawable/project/inside/row_key`，图标与视角同步见 `Motion.position/snap`、`Layer.paint` |
+| 手动暂停与回位 | `MapView.wheelEvent/mouseMoveEvent/show_whole_map`、`LinkMap.eventFilter` → `PlayerFollow.manual/release/remaining/option_changed/_step`。重排用 `restore_layout` 恢复实际倍率与归一化中心 |
+| 跟随控件与倒计时 | `PlayerPage.sync_follow` 在切页和设置变更时阻断控件信号回填。取帧时只更新本人识别结果，不能重填输入框。`PlayerFollow.hint/_notify` 仅在提示变化时通知 `MainWindow._refresh_context` |
+| 数据链跟随与网格偏好 | `player_info.py::follow_value/options`、`player_layer.py::PlayerLayer.set_follow_option`、`map_tracks.py::options`、`map_layer.py::Layer.set_option`、`MainWindow._save_ui_prefs/_flush_ui_prefs` |
 | 数据链玩家列表/标记/队友 | `player_directory.py::PlayerDirectory.accept/rebuild/set_mark/clear_marks/set_squad/boundary`；`player_list_panel.py::PlayerListPanel/SquadEditor`；`map_layer.Layer.paint` 中绿色队友/准星的消费逻辑 |
 | 数据链弹药/位置平滑 | `ammo_info.py::options/metrics/allowed/heading/sound_speed/lines`；`ammo_layer.py::AmmoLayer.observe/rebuild/paint`；`ammo_page.py::AmmoPage`；`map_motion.py::Motion` |
 | 发布构建/地图资料/自检 | `tools/build_share.py::main/bundle_maps/audit`；`tools/public_smoke.py::run`；`wt_terminal.spec`；`data/maps/`。发布工具现状和缺口见 §7。 |
@@ -137,8 +146,13 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 
 ### 5.2 界面偏好与数据链配置
 
+- `_flags.sidebar_collapsed` 默认 `false`，用标题栏按钮或 `Ctrl+B` 切换。隐藏整个右栏和竖屏顶部，原页保留在栈中，横竖屏分栏比例只在内存里保存。收起时 `PlayerLayer.sync` 视作战况页，展开后再按实际选中页判断。
+- `_flags.window_fullscreen` 默认 `false`，用标题栏按钮或 `F11` 切换。`Esc` 先交给弹窗或取消当前区域编辑、连线，再次按下才退全屏。两个窗口开关独立于数据链，只在主动切换时写入。启动时在主窗口构造末尾设置全屏状态，随后由 `main.py` 统一显示。窗口键在 `LinkMap` 读取地图和玩家快捷键后注册，不加入标点键列表。
+
 - `data/ui_state.json` 由 `agent/uiprefs.py::UiPrefs` 读写，`_flags` 里有原有界面开关、`dma_mode`、`dma_full`、`dma_side`、`dma_hotkey`、`dma_button`、`datalink_map_display`、`datalink_player_display`、`datalink_ammo_display`、`datalink_squadmates` 等。旧保存值优先，缺字段才用新默认。
 - 数据链显示选项由 `map_tracks.options()`、`player_info.options()`、`ammo_info.options()` 规范化；每个模块的 `*_display` 偏好是独立字典。`datalink_squadmates` 是唯一主动保存的玩家名单类数据；`PlayerDirectory.marks`、残影/阵亡叉历史、`Motion.paths` 只在内存。
+- `datalink_player_display` 中 `follow_enabled` 默认关闭，`follow_pause_s` 默认 3 秒（1–30），`follow_zoom` 默认 2.00 倍（0.25–50）。数据链倍率与原 8111 的 `_flags.follow_zoom` 分开保存。有效滚轮回写实际倍率，临时整图不回写。`datalink_map_display.show_grid` 默认开启，保留已存的 `false`，两种子模式都可在地图设置中切换。
+- 跟随设置走 `PlayerLayer.set_follow_option`，不要调用会重置快捷键状态的 `PlayerLayer.save`。传入 `from_wheel=True` 的倍率更改和名单列宽共用 300 毫秒单次定时器。立即保存整份偏好时取消待写计时，`LinkMap.pause` 与 `MainWindow.closeEvent` 只补存尚未提交的修改。
 - 根目录 `net_client.json`（独立于 `config.yaml`）字段：`heartbeat_host`、`heartbeat_port`、`client_key`、`auto_connect`、`preferred_server`；`client_key` 是 32 位十六进制密钥，`auto_connect=false` 且不是手动重连时 `load_config` 返回 `None`。参考 `net_client.example.json`，不要把真实 `net_client.json` 入库或贴进文档。数据链 TCP 未加密，不应暴露到不可信网络。
 - 根目录 `dma_map_config.json`：`version: 1`，`pairs`（ground/air 互指）和 `singles`；`scene` 应匹配 `data/maps` 下目录名，bounds 必须为有限数字且宽高 > 0。`Catalog` 只在 `LinkMap.__init__` 读取一次；运行中改后要重启。
 - `data/net_client.id` 是首次读到有效网络配置时生成的 32 位客户端标识；个人标识，不入库不发布。
@@ -153,8 +167,14 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 ### 5.4 数据链运行顺序和模式
 
 - 引擎/图形初始化：`MainWindow.__init__` 先执行 `_build_ui`（其中创建 `DmaModeController`、`PlayerDirectory`、`PlayerListPanel`、`MapView` 等）、`_wire`、`_apply_ui_prefs`、`_sync_window_layout`，然后才创建 `LinkMap(self)`，并在 `LinkMap.__init__` 中设置 `MapView.link`；`DmaModeController` 构造时已启动 `NetClient`。不要在 `_build_ui` 阶段假定 `link_map` 或 `view.link` 已存在。
-- `LinkMap.active` 时：`MapView.hide_8111=True`（仅完全模式实际隐藏普通单位）；`LinkMap.tick` 每次只取一次 snapshot。敌军图标/文字与展示圈在两种模式都可绘制；绿色队友色、标记准星和本人三角形要求 `full`，绿色队友/准星还要求层与目录使用同一帧。
-- 完全模式/普通模式、公开布局叠加、阵亡叉、残影、位置平滑都在上述 `tick → update → sync → sync_motion` 链里；不要在图层或页面里各自取新快照或另起线程。
+- 数据链运行时 `MapView.hide_8111` 跟随 `LinkMap.full`，仅完全模式隐藏 8111 普通单位。`LinkMap.tick` 每次只取一次 snapshot。敌军图标、文字与展示圈在两种模式都可绘制。绿色队友色、标记准星和本人三角形要求 `full`，绿色队友和准星还要求层与目录使用同一帧。
+- 原 `settings.follow_player` 保存运行期选择，旧跟随的缩放、居中和提示统一看 `follow_8111_enabled()`。数据链期间允许手动操作，关闭总开关时恢复原选择。若此时仍选中固定裁切，裁切优先。`view.link` 为空的离屏视图仍走原逻辑。
+- `PlayerFollow.active` 要求 `LinkMap.active`、地图定时器运行且 `follow_enabled` 为真。即使尚未匹配本人，也要暂停自动放大、边缘平移和固定裁切。`MapView.fixed_crop` 保存原选择，`fixed_crop_enabled()` 决定是否应用，`fixed_crop_active()` 判断实际裁切锁。临时让位不发 `fixed_crop_changed`。主动选回裁切或自动放大时先关闭并保存新跟随，再按当前地图重排一次。
+- 跟随只取 `PlayerLayer.me`，不依赖侧栏控制的 `player.live`、过滤友军的 `Tracks.rows` 或 8111 本人。底图和边界须匹配，目录、图层与玩家须同帧。网络快照为空、数据过期（3 秒）、本人无效或投影在底图外时停止移动。手选地图有有效边界时允许 8111 离线跟随。
+- 完全模式用 `row_key` 复用本人位置过渡，`Layer.paint` 读取 `PlayerFollow.fraction` 对齐视角。重新匹配时 `Motion.snap` 只截断本人旧路径。8111 子模式、零编号和缺少路径时直接用本帧投影。视角由 UI 线程在绘制外更新，禁止在绘制或页面回调中另取快照。
+- 手动暂停从最后一次有效滚轮、实际拖动松手或查看整图计时。切换子模式、同图刷新、临时失去本人和窗口重排保留期限。新局、换图或边界变化、进入规划、关闭跟随或数据链时重置。回位使用固定起点和最新目标，用户操作可立即中断。
+- 数据链网格只用已配对的当前显示图 `target.info`，要求 8111 在线且网格有效。配对图临时边界、无关图不补网格。数据链断流与网格无关。裁切锁由 `_crop_applied` 记录，禁用网格不能动裁切锁或清空无线电坐标。数据链运行时隐藏旧 `_fixed_grid`，退出后恢复原裁切网格。
+- `MapGrid` 按原始世界网格与底图交集绘线，用视口逻辑像素绘制原行列号与水平米制标尺。不能用裁切时平移过的 `map_grid_bounds` 重新编号。滚动时触发视口重绘以免编号拖影。
 
 ## 6. 常见改动路线
 
@@ -187,6 +207,7 @@ War Thunder 的第三方只读战术终端：Windows x64 桌面程序，读取�
 
 ## 8. 本文件的维护
 
+- 每次新增、调整、修复或移除功能，都要在同一次改动中更新根目录的 [更新日志.md](更新日志.md)。在“未发布”下按日期倒序写明受影响的用户、操作入口、行为变化和验证方法，注明已知限制。只记录已实现的内容，发版时归入对应版本和日期，保留历史条目并同步 Release 说明。
 - 改代码后同步更新 §0–§7 中受影响的项目定位、模块地图、功能符号、数据结构/配置、硬规则和坑；**不写行号**，只用文件 + 符号。
 - 新增/删除模块、配置键、协议字段、数据链显示选项时，更新对应表格；如果某个旧说法只能靠运行样本证明，标“待核实”，不要写成既定事实。
 - README.md 只写环境、下载、构建、运行文件布局和许可；不要复制本文件的源码索引。`docs/` 不重建；`.dsh-backup`、旧 docs、历史迁移说明只保留在仓库外备份。

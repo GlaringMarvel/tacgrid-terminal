@@ -46,6 +46,7 @@ from .map_tracks import row_key, stream
 
 from .player_info import (
     angle,
+    follow_value,
     identify,
     lines,
     options,
@@ -287,6 +288,20 @@ class PlayerLayer(QObject):
 
         self.vp.update()
 
+    def set_follow_option(self, key, value, *, from_wheel=False, apply_view=True):
+        """跟随偏好独立保存，不重置玩家信息快捷键的激活状态。"""
+        value = follow_value(key, value)
+        if self.opt[key] == value:
+            return
+        self.opt[key] = value
+        self.w._save_ui_prefs(defer=from_wheel and key == "follow_zoom")
+        if key == "follow_enabled" and apply_view:
+            self.m.follow.sync_view()
+        elif not from_wheel:
+            self.m.follow.option_changed(key)
+        if self.page is not None:
+            self.page.sync_follow()
+
     def save(self):
         """设置变化后立即保存。"""
 
@@ -311,8 +326,8 @@ class PlayerLayer(QObject):
             and m.timer.isActive()
             and m.v._base is not None
             and (
-                self.w.sidebar_stack.currentWidget()
-                is self.w.live_scroll
+                self.w.ui_prefs.sidebar_collapsed
+                or self.w.sidebar_stack.currentWidget() is self.w.live_scroll
             )
         )
 

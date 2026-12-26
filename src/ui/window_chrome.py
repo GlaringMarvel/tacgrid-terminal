@@ -31,7 +31,8 @@ class CaptionButton(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.set_label({"minimize": tr("最小化"), "maximize": tr("最大化"), "close": tr("关闭")}[action])
+        self.set_label({"sidebar": tr("收起侧栏"), "fullscreen": tr("进入全屏"), "minimize": tr("最小化"),
+                        "maximize": tr("最大化"), "close": tr("关闭")}[action])
 
     def set_label(self, text):
         """只设提示与无障碍名: 图标按钮没有可见文字。"""
@@ -60,7 +61,20 @@ class CaptionButton(QAbstractButton):
         p.fillRect(self.rect(), QColor(fill))
         p.setPen(QPen(QColor(theme.TEXT), 1.3))
         x, y = self.width() // 2, self.height() // 2
-        if self.action == "minimize":
+        if self.action == "sidebar":
+            p.drawRect(x - 8, y - 6, 16, 12)
+            p.drawLine(x + 3, y - 6, x + 3, y + 6)
+            tip, tail = (-5, -2) if self.restore else (-2, -5)
+            p.drawLine(x + tail, y - 3, x + tip, y)
+            p.drawLine(x + tail, y + 3, x + tip, y)
+        elif self.action == "fullscreen":
+            corner, end = (3, 7) if self.restore else (7, 3)
+            for dx in (-1, 1):
+                for dy in (-1, 1):
+                    cx, cy = x + dx * corner, y + dy * corner
+                    p.drawLine(cx, cy, x + dx * end, cy)
+                    p.drawLine(cx, cy, cx, y + dy * end)
+        elif self.action == "minimize":
             p.drawLine(x - 5, y + 3, x + 5, y + 3)
         elif self.action == "close":
             p.drawLine(x - 4, y - 4, x + 4, y + 4)
@@ -199,6 +213,11 @@ class FramelessWindow(QMainWindow):
         row.setSpacing(0)
         self.title_drag = TitleDragArea(self)
         row.addWidget(self.title_drag, 1)
+        self.view_controls = QWidget(self.title_bar)
+        controls = QHBoxLayout(self.view_controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(0)
+        row.addWidget(self.view_controls)
         self.caption_buttons = {}
         for name, callback in (("minimize", self.showMinimized), ("maximize", self.toggle_maximized),
                                ("close", lambda: self.close())):
@@ -217,6 +236,69 @@ class FramelessWindow(QMainWindow):
         self.resize_edges = [ResizeEdge(self, edges, cursor) for edges, cursor in specs]
         self.statusBar().setSizeGripEnabled(False)
 
+    def add_view_button(self, name, callback):
+        button = CaptionButton(name, self.view_controls)
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        button.clicked.connect(callback)
+        self.view_controls.layout().addWidget(button)
+        self.caption_buttons[name] = button
+
+    def set_fullscreen(self, on):
+        """复用同一组操作按钮。Qt 负责当前屏幕和普通窗口几何的恢复。"""
+        layout = self.centralWidget().layout()
+        controls = self.view_controls
+        if on:
+            self._was_maximized = self.isMaximized()
+            self._window_margins = layout.contentsMargins()
+            self.title_bar.hide()
+            self.statusBar().hide()
+            layout.setContentsMargins(0, 0, 0, 0)
+            controls.setParent(self)
+            controls.adjustSize()
+            self.setAttribute(Qt.WA_Hover, True)
+            if self.isVisible():
+                self.showFullScreen()
+            else:
+                # 启动恢复只设置状态，由启动入口统一 show。
+                self.setWindowState(Qt.WindowFullScreen)
+            self._place_view_controls()
+        else:
+            self.setAttribute(Qt.WA_Hover, False)
+            self.title_bar.layout().insertWidget(1, controls)
+            controls.show()
+            self.title_bar.show()
+            self.statusBar().show()
+            layout.setContentsMargins(self._window_margins)
+            if self._was_maximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
+            if self._native_frame:
+                self._native_frame.install()
+
+    def _place_view_controls(self):
+        if self.isFullScreen():
+            self.view_controls.move(self.width() - self.view_controls.width(), 0)
+
+    def event(self, event):
+        kind = event.type()
+        if kind in (QEvent.HoverMove, QEvent.HoverEnter, QEvent.Leave, QEvent.WindowDeactivate) and self.isFullScreen():
+            controls = self.view_controls
+            if kind in (QEvent.Leave, QEvent.WindowDeactivate):
+                controls.hide()
+            else:
+                # 从右上角进入后扩大热区，移向按钮时不闪退。
+                area = controls.geometry()
+                if controls.isHidden():
+                    area.setHeight(12)
+                else:
+                    area.adjust(-8, 0, 0, 8)
+                show = area.contains(event.position().toPoint())
+                if show and controls.isHidden():
+                    controls.raise_()
+                controls.setVisible(show)
+        return super().event(event)
+
     def showEvent(self, event):
         """首次显示时在 Windows 上懒装 WindowsFrame; 其他平台保持纯 Qt 回退。"""
         super().showEvent(event)
@@ -224,7 +306,8 @@ class FramelessWindow(QMainWindow):
             if self._native_frame is None:
                 from .windows_frame import WindowsFrame
                 self._native_frame = WindowsFrame(self)
-            self._native_frame.install()
+            if not self.isFullScreen():
+                self._native_frame.install()
 
     def nativeEvent(self, event_type, message):
         """把 Windows 原生消息转给 WindowsFrame; 它处理了就不再交给 Qt 默认逻辑。"""
@@ -256,6 +339,7 @@ class FramelessWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._place_edges()
+        self._place_view_controls()
 
     def changeEvent(self, event):
         """窗口状态变化: 更新最大化按钮的图标/提示, 并重排缩放热区。"""

@@ -1,4 +1,4 @@
-"""仅平滑数据链图标的位置，坐标始终使用当前底图的归一化坐标。"""
+"""数据链图标的位置过渡。跟随视角复用本人路径，坐标按当前底图归一化。"""
 
 from time import monotonic
 
@@ -52,6 +52,11 @@ class Motion:
             a[0] + (b[0] - a[0]) * t,
             a[1] + (b[1] - a[1]) * t,
         )
+
+    def snap(self, key, xy):
+        """跟随重新匹配时只截断本人的旧路径，保留其他实体的动画。"""
+        if key in self.paths:
+            self.paths[key] = (xy, xy)
 
     def push(self, rows, ammo):
         """收到一份新快照后建立新的位置过渡。"""

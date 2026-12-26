@@ -15,9 +15,11 @@ from PySide6.QtWidgets import (
     QPushButton,
     QComboBox,
     QSpinBox,
+    QDoubleSpinBox,
     QCheckBox,
 )
 
+from ...i18n import tr
 from .map_hotkey import (
     choose_key,
     allow_key,
@@ -101,6 +103,25 @@ class PlayerPage(QScrollArea):
             "请在右上角修改游戏昵称。"
             "未识别本人时，距我和接近率不可用。"
         )
+
+        self.follow = QCheckBox(tr("跟随玩家"))
+        self.pause_s = QSpinBox()
+        self.pause_s.setRange(1, 30)
+        self.pause_s.setSuffix(tr(" 秒"))
+        self.pause_s.setKeyboardTracking(False)
+        row(self.follow, QLabel(tr("暂停时间")), self.pause_s)
+
+        self.follow_zoom = QDoubleSpinBox()
+        self.follow_zoom.setRange(0.25, 50.0)
+        self.follow_zoom.setDecimals(2)
+        self.follow_zoom.setSingleStep(0.10)
+        self.follow_zoom.setSuffix("×")
+        self.follow_zoom.setKeyboardTracking(False)
+        row(QLabel(tr("跟随玩家放大比例")), self.follow_zoom)
+        label(tr("拖动或滚轮缩放后，暂停跟随。恢复时保留滚轮调整的倍率。"))
+        self.follow.toggled.connect(lambda on: self.p.set_follow_option("follow_enabled", on))
+        self.pause_s.valueChanged.connect(lambda n: self.p.set_follow_option("follow_pause_s", n))
+        self.follow_zoom.valueChanged.connect(lambda z: self.p.set_follow_option("follow_zoom", z))
 
         # ------------------------------------------
         # 数据展示圈
@@ -315,7 +336,15 @@ class PlayerPage(QScrollArea):
             )
         )
 
+        self.sync_follow()
         self.show_identity()
+
+    def sync_follow(self):
+        """只在切页或设置有变化时回填，避免取帧时覆盖输入中的倍率。"""
+        with QSignalBlocker(self.follow), QSignalBlocker(self.pause_s), QSignalBlocker(self.follow_zoom):
+            self.follow.setChecked(self.opt["follow_enabled"])
+            self.pause_s.setValue(self.opt["follow_pause_s"])
+            self.follow_zoom.setValue(self.opt["follow_zoom"])
 
     def show_identity(self):
         """显示原项目昵称及本人识别结果。"""
@@ -430,6 +459,7 @@ class PlayerPage(QScrollArea):
             hotkey_key=key,
             hotkey_mode=mode,
         )
+        self.m.w.sync_view_controls()
 
         self.p.save()
 

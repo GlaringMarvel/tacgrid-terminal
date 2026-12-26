@@ -40,7 +40,9 @@ from .map_hotkey import (
     allow_key,
 )
 
+from .map_grid import MapGrid
 from .map_layer import Layer
+from .player_follow import PlayerFollow
 from .player_layer import PlayerLayer
 from .map_page import PairButton
 
@@ -87,6 +89,7 @@ class LinkMap(QObject):
         )
 
         self.layer = Layer(self.v)
+        self.grid = MapGrid(self)
 
         self.button = PairButton(self)
 
@@ -137,6 +140,7 @@ class LinkMap(QObject):
         # 数据链玩家设置、信息显示与快捷键
 
         self.player = PlayerLayer(self)
+        self.follow = PlayerFollow(self)
 
         self.v.link = self
 
@@ -172,7 +176,7 @@ class LinkMap(QObject):
     # --------------------------------------------------
 
     def tick(self):
-        """刷新数据链玩家目录、地图和实体位置动画。"""
+        """用同一帧刷新数据链玩家目录、地图、位置动画和跟随视角。"""
 
         if self.active:
 
@@ -197,11 +201,13 @@ class LinkMap(QObject):
 
             self.player.sync()
 
-            # 最后建立弹药信息及所有实体的位置过渡
+            # 先建立图标的位置过渡，再让视角使用同一条路径
 
             self.layer.sync_motion(
                 self.player
             )
+
+            self.follow.sync(has_snapshot=s is not None)
 
     def refresh(self):
 
@@ -301,6 +307,7 @@ class LinkMap(QObject):
         )
 
         self.w.ui_prefs.dma_hotkey = value
+        self.w.sync_view_controls()
 
         self.w._save_ui_prefs()
 
@@ -356,7 +363,9 @@ class LinkMap(QObject):
     def pause(self):
         """暂停数据链地图并恢复原项目功能。"""
 
+        self.w._flush_ui_prefs()
         self.timer.stop()
+        self.follow.reset()
 
         self.cancel_pan()
 
@@ -434,6 +443,10 @@ class LinkMap(QObject):
 
         w._sync_workspace_panels()
 
+        # 仅在交还视角时处理冲突，临时使用裁切不应清掉原跟随选择。
+        if not on and self.v.fixed_crop and self.v.settings.follow_player:
+            self.v.set_follow_player(False)
+
         w._refresh_sidebar_settings()
 
         if w._map_locked:
@@ -475,6 +488,9 @@ class LinkMap(QObject):
         self.v.hide_8111 = self.full
 
         self.timer.start(100)
+
+        if self.follow.active:
+            self.follow.sync_view()
 
         self.sync(force=True)
 
@@ -826,7 +842,9 @@ class LinkMap(QObject):
 
         if changed:
 
-            self.cancel_pan()
+            if force or name != old_name or old_bounds != (self.entry.bounds if self.entry else None):
+                self.cancel_pan()
+                self.follow.reset()
 
             if force or name != old_name:
 
@@ -958,6 +976,11 @@ class LinkMap(QObject):
 
                 self.button.place()
 
+            if (kind in (QEvent.Type.WindowDeactivate, QEvent.Type.UngrabMouse)
+                    and self.active and self.v._pan_position is not None):
+                self.follow.release()
+                self.cancel_pan()
+
             if (
                 not self.active
                 or obj is not self.v.viewport()
@@ -1007,7 +1030,7 @@ class LinkMap(QObject):
                 Qt.LeftButton,
                 Qt.MiddleButton,
             ):
-
+                self.follow.release()
                 self.cancel_pan()
 
                 return True

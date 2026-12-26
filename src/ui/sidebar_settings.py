@@ -133,9 +133,9 @@ class SidebarSettings(QScrollArea):
             self.map_note.setWordWrap(True)
             group.addWidget(self.map_note)
 
-            # 视角: 固定裁切 / 自动放大 / 跟随玩家, 三者的互斥与联动都在 map_view 里
+            # 视角互斥由地图处理，回填时区分已保存的选择和当前生效的布局。
             group = self._group(layout, tr("视角"))
-            self._check(group, "fixed_crop", tr("固定裁切"), lambda: mv.fixed_crop, mv.set_fixed_crop)
+            self._check(group, "fixed_crop", tr("固定裁切"), mv.fixed_crop_enabled, mv.set_fixed_crop)
             self.checks["fixed_crop"].setToolTip(tr("按游戏地图的实际范围和每格米数裁切，保留边缘的不完整网格。"))
             self._check(group, "activity_fit", tr("自动放大地图"),
                         mv.activity_fit_enabled, lambda on: self._fit(on))
@@ -159,9 +159,11 @@ class SidebarSettings(QScrollArea):
             self.follow_zoom_spin.setSingleStep(0.1)
             self.follow_zoom_spin.setSuffix("×")
             self.follow_zoom_spin.setValue(mv.follow_zoom)
-            self.follow_zoom_spin.setToolTip(tr("相对整图视角的放大倍数。1.0× 为整图大小。"))
             self.follow_zoom_spin.valueChanged.connect(win.set_follow_zoom)
             self._field(group, tr("跟随玩家放大比例"), self.follow_zoom_spin)
+            self.follow_note = QLabel(tr("数据链模式已停用 8111 跟随。请在「玩家设置」中开启跟随。"))
+            self.follow_note.setWordWrap(True)
+            group.addWidget(self.follow_note)
 
             whole = QPushButton(tr("查看整张地图"))
             whole.clicked.connect(mv.show_whole_map)
@@ -247,6 +249,12 @@ class SidebarSettings(QScrollArea):
             on = self.win.dma_mode.enabled
             self.map_mode.setEnabled(not on)
             self.map_note.setVisible(on)
+            self.follow_note.setVisible(on)
+            self.checks["follow_player"].setEnabled(not on)
+            self.follow_zoom_spin.setEnabled(not on)
+            self.follow_zoom_spin.setToolTip(self.follow_note.text() if on else
+                                             tr("相对整图视角的放大倍数。1.0× 为整图大小。"))
+            self.checks["activity_edge_pan"].setEnabled(not self.win.map_view.link_follow_active())
         if hasattr(self, "translation_status"):
             self.translation_status.setText(self.win._chat_status if self.win.ui_prefs.chat_translation
                                             else tr("已关闭"))

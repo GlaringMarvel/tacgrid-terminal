@@ -62,6 +62,8 @@ def options(raw):
 
     d = {}
 
+    d["show_grid"] = raw.get("show_grid") is not False
+
     for k in ("edge", "enemy", "friend", "ghost", "hold"):
         d[k] = raw.get(k) is True
 

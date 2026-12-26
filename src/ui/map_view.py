@@ -372,6 +372,7 @@ class MapView(QGraphicsView):
         self._radio_timer.timeout.connect(self._update_radio_overlay)
         self._radio_timer.start()
         self.fixed_crop = False
+        self._crop_applied = False
         self._map_grid = None
         self._laying_out_crop = False
         self._fixed_grid = FixedMapGrid()
@@ -573,7 +574,8 @@ class MapView(QGraphicsView):
 
         # [后加] 数据链地图图标
         if self.link and self.link.active:
-
+            if self.link.grid.isVisible():
+                self.link.grid.paint_labels(painter, _map_label_font())
             self.link.layer.paint(painter)
 
         paint_radio_alerts(self, painter)
@@ -590,6 +592,8 @@ class MapView(QGraphicsView):
     def set_online(self, online: bool) -> None:
         """在线状态; 掉线时清掉火控辅助线与飞行位移基线, 免得重连首帧算出假航向。"""
         self.overlay.set_online(online)
+        if self.link:
+            self.link.grid.sync()
         if not online:
             self._record_flight_position(None)
             self.clear_fire_control_guides()
@@ -642,6 +646,8 @@ class MapView(QGraphicsView):
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
         self._pin_overlay()               # 每次滚动都钉回来(跟随玩家时是 5Hz)
+        if self.link and self.link.grid.isVisible():
+            self.viewport().update()     # 行列号与比例尺始终贴合当前可见范围
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -649,39 +655,59 @@ class MapView(QGraphicsView):
         # 重排过程(setViewportMargins/setTransform)自身也可能触发 resizeEvent; 该标志是"正在重排"的重入保护
         if self._laying_out_crop:
             return
-        if self.fixed_crop and self._base is not None:
+        if self.fixed_crop_enabled() and self._base is not None:
             if not self._layout_fixed_crop():
                 self.fit_whole_map()
             return
         if self._area_editor:
             return
         # 窗口尺寸变了 => 正方形裁剪与缩放要按新尺寸重算(否则 fit 是按旧边长算的, 视口不再方正)
-        if self.settings.follow_player:
+        if self.link_follow_active() and self._base is not None:
+            self.link.follow.restore_layout()
+        elif self.follow_8111_enabled():
             self.refresh_display()
         elif self._fit_box is not None and self.activity_fit_enabled():
             self._apply_fit()
-        elif self._base is not None and not self._fit_locked:
+        elif self._base is not None and not self._fit_locked and not self.link_follow_active():
             self.fit_whole_map()
         elif self._base is not None:
             self.set_guard_radius(self._ratio_to_radius(self._guard_ratio))
 
     # ---- 区块：视角锁、跟随玩家与固定裁剪区 ----
 
-    # ---- 可活动区域自适应 (K-3) ----
+    def follow_8111_available(self) -> bool:
+        """数据链总开关停用原跟随，独立于子模式、本人匹配和离线规划。"""
+        return self.link is None or not self.win.dma_mode.enabled
+
+    def follow_8111_enabled(self) -> bool:
+        return self.settings.follow_player and self.follow_8111_available() and not self.fixed_crop
+
+    def link_follow_active(self) -> bool:
+        return self.link is not None and self.link.follow.active
+
+    def fixed_crop_enabled(self) -> bool:
+        """保留用户选择，数据链跟随期间暂时撤掉裁切布局。"""
+        return self.fixed_crop and not self.link_follow_active()
+
     def user_adjusted_view(self) -> None:
         """用户手动缩放/拖动过 => 自动 fit 让位, 不再抢视角。"""
+        if self.link_follow_active():
+            return
         self._fit_locked = True
-        self.settings.follow_player = False
+        if self.follow_8111_available():
+            self.settings.follow_player = False
         self.display_settings_changed.emit()
 
     def reset_fit_lock(self) -> None:
         """清除上一张地图的活动范围，保留已选的跟随玩家模式。"""
-        self._fit_locked = self.settings.follow_player
+        self._fit_locked = self.follow_8111_enabled()
         self._fit_box = None                     # 新任务不能复用上一局/另一张图的范围
         self.display_settings_changed.emit()
 
     def set_follow_player(self, on: bool) -> None:
         """开关「跟随玩家」; 开启时先退出固定裁剪并立刻重绘, 不等下一帧。"""
+        if not self.follow_8111_available():
+            return
         if on:
             self.set_fixed_crop(False)
         self.settings.follow_player = bool(on)
@@ -700,13 +726,15 @@ class MapView(QGraphicsView):
             self._apply_fit()
 
     def set_follow_zoom(self, multiplier: float) -> None:
+        if not self.follow_8111_available():
+            return
         low, high = FOLLOW_ZOOM_RANGE
         self.follow_zoom = min(high, max(low, multiplier))
-        if self.settings.follow_player:
+        if self.follow_8111_enabled():
             self.refresh_display()
 
     def _update_follow_scale(self) -> None:
-        if self._base is None:
+        if self._base is None or not self.follow_8111_enabled():
             return
         scale = self.follow_zoom * self._square_viewport() / self._img_w
         if scale == self._zoom and self._strip_h == 0:
@@ -721,43 +749,70 @@ class MapView(QGraphicsView):
         self.guard_radius_changed.emit(self._guard_radius)
         self._pin_overlay()
 
+    def center_link_player(self, xy, multiplier: float) -> None:
+        """按数据链倍率和当前图尺寸居中。仅在缩放变化时重建图元。"""
+        scale = multiplier * self._square_viewport() / self._img_w
+        transform = QTransform.fromScale(scale, scale)
+        if self._strip_h or self.transform() != transform:
+            self.setTransform(transform)
+            self._strip_h = 0
+            self._refresh_fitted_view()
+        self.centerOn(xy[0] * self._img_w, xy[1] * self._img_h)
+
     def show_whole_map(self) -> None:
-        self.set_fixed_crop(False)
+        if not self.link_follow_active():
+            self.set_fixed_crop(False)
         self.user_adjusted_view()
         self.fit_whole_map()
+        if self.link_follow_active() and self._base is not None:
+            self.link.follow.manual()
 
     def set_fixed_crop(self, enabled: bool) -> None:
         """开关「固定裁剪」: 只显示游戏网格范围; 关闭时回落到活动区域或整图。"""
-        if self.fixed_crop == enabled:
+        if self.fixed_crop_enabled() == enabled:
             return
+        if self.link_follow_active():
+            self.link.follow.stop_for_view_change()
+        changed = self.fixed_crop != enabled
         self.fixed_crop = enabled
         if enabled:
-            self.settings.follow_player = False
-            self._fit_box = None
+            if self.follow_8111_available():
+                self.settings.follow_player = False
             self._pan_position = None
             self.viewport().unsetCursor()
-        if not self._layout_fixed_crop() and not self.fit_activity_area():
+        self.apply_view_mode()
+        if changed:
+            self.fixed_crop_changed.emit(enabled)
+
+    def apply_view_mode(self) -> None:
+        """按当前图重算布局。临时让出视角时只撤销裁切，不改偏好或套用自动放大。"""
+        self._fit_box = None
+        cropped = self._layout_fixed_crop()
+        if not cropped and not self.link_follow_active() and not self.fit_activity_area():
             self.fit_whole_map()
-        self.fixed_crop_changed.emit(enabled)
         self.display_settings_changed.emit()
 
     def fixed_crop_active(self) -> bool:
-        return self._fixed_grid.isVisible()
+        return self._crop_applied
+
+    def _set_map_grid(self, info) -> None:
+        self._radio_info = info
+        self._map_grid = map_grid_bounds(info)
+        if self.link:
+            self.link.grid.sync()
 
     def set_map_info(self, info) -> None:
         """接收 /map_info.json 的网格信息(坐标原点/步长); 固定裁剪时按新网格重排。"""
         if info == self._radio_info:
             return
-        self._radio_info = info
-        self._map_grid = map_grid_bounds(info)
-        if self.fixed_crop:
+        self._set_map_grid(info)
+        if self.fixed_crop_enabled():
             if not self._layout_fixed_crop():
                 self.fit_whole_map()
             self.display_settings_changed.emit()
 
     def clear_map_grid(self) -> None:
-        self._radio_info = None
-        self._map_grid = None
+        self._set_map_grid(None)
         if self.fixed_crop_active():
             self._layout_fixed_crop()
             self.fit_whole_map()
@@ -780,12 +835,13 @@ class MapView(QGraphicsView):
     def _layout_fixed_crop(self) -> bool:
         valid_steps = (self._radio_info is not None
                        and all(math.isfinite(step) and step > 0 for step in self._radio_info.grid_steps))
-        if not self.fixed_crop or self._map_grid is None or self._base is None or not valid_steps:
+        if not self.fixed_crop_enabled() or self._map_grid is None or self._base is None or not valid_steps:
             if self.fixed_crop_active():
+                self._crop_applied = False
                 self._fixed_grid.hide()
-                self.setSceneRect(QRectF())
                 self._laying_out_crop = True
                 try:
+                    self.setSceneRect(QRectF())
                     self.setViewportMargins(0, 0, 0, 0)
                 finally:
                     self._laying_out_crop = False
@@ -804,8 +860,12 @@ class MapView(QGraphicsView):
             # 左右余量对半分居中; 顶部 0、底部 pad_y ⇒ 网格贴住上沿, 多余高度留在下方
             self.setViewportMargins(pad_x // 2, 0, pad_x - pad_x // 2, pad_y)
             self.setSceneRect(area)
-            self._fixed_grid.configure(area, self._radio_info, self._img_w, self._img_h)
-            self._fixed_grid.show()
+            self._crop_applied = True
+            if self.link and self.link.active:
+                self._fixed_grid.hide()
+            else:
+                self._fixed_grid.configure(area, self._radio_info, self._img_w, self._img_h)
+                self._fixed_grid.show()
             transform = QTransform.fromScale(scale, scale)
             transform.translate(-area.left(), -area.top())
             self.setTransform(transform)
@@ -836,12 +896,16 @@ class MapView(QGraphicsView):
         """
         if not self.activity_fit_available():
             return
+        enable = not self.activity_fit_enabled()
+        if self.link_follow_active():
+            self.link.follow.stop_for_view_change()
         if self.fixed_crop:
             self._fit_locked = False
             self.set_fixed_crop(False)
             return
-        if self._fit_locked:
-            self.settings.follow_player = False
+        if enable:
+            if self.follow_8111_available():
+                self.settings.follow_player = False
             self.reset_fit_lock()
             self.fit_activity_area()
             self._hint(tr("已开启自动放大地图"), 3000)
@@ -852,7 +916,8 @@ class MapView(QGraphicsView):
 
     def activity_fit_enabled(self) -> bool:
         """当前是否启用自动放大地图。"""
-        return (not self.fixed_crop and not self._fit_locked and self._area_editor is None
+        return (not self.fixed_crop and not self._fit_locked and not self.follow_8111_enabled()
+                and not self.link_follow_active() and self._area_editor is None
                 and self.activity_fit_available())
 
     def activity_fit_available(self) -> bool:
@@ -1052,6 +1117,8 @@ class MapView(QGraphicsView):
                 self.user_adjusted_view()
                 for bar, amount in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):
                     bar.setValue(bar.value() - amount)
+                if self.link_follow_active() and self._base is not None:
+                    self.link.follow.manual()
             e.accept()
             return
         if self._select_origin is not None:
@@ -1175,12 +1242,17 @@ class MapView(QGraphicsView):
         unit_scale = self._square_viewport() / max(self._img_w, 1.0)
         factor = self._zoom * (1.15 ** max(-20.0, min(20.0, steps)))
         factor = max(unit_scale / 4, min(unit_scale / 0.02, factor))
+        if self.link_follow_active() and math.isclose(factor, self._zoom, rel_tol=1e-12):
+            event.accept()
+            return
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         ratio = factor / self._zoom
         self.scale(ratio, ratio)
         self._zoom = factor
         self._rebuild_marker_sizes()          # 标点尺寸随缩放而变(封顶), 尺寸真变了才重建
         self.set_guard_radius(self._ratio_to_radius(self._guard_ratio))
+        if self.link_follow_active():
+            self.link.follow.manual(wheel=True)
 
     # ---- 区块：底图加载与换图 ----
 
@@ -1196,7 +1268,6 @@ class MapView(QGraphicsView):
 
         像素尺寸变化时(换分辨率), 归一化坐标不变但场景像素全变, 所以要重建/重排已有图元。
         """
-        self._radio_info = map_info
         pm = QPixmap.fromImage(img)
         first = self._base is None
         dimensions_changed = first or (pm.width(), pm.height()) != (self._img_w, self._img_h)
@@ -1209,7 +1280,7 @@ class MapView(QGraphicsView):
         self._img_w = max(pm.width(), 1)
         self._img_h = max(pm.height(), 1)
         self._scene.setSceneRect(0, 0, self._img_w, self._img_h)
-        self._map_grid = map_grid_bounds(map_info)
+        self._set_map_grid(map_info)
         if trail is not None:
             self.restore_player_trail(trail)
         if dimensions_changed and (self._teammate_segments or self._teammate_aircraft_segments):
@@ -1222,11 +1293,14 @@ class MapView(QGraphicsView):
             item.layout_on_map(self._img_w, self._img_h)
         if self._area_editor:
             self._area_editor.redraw()
-        if self.fixed_crop:
+        if self.fixed_crop_enabled():
             if not self._layout_fixed_crop():
                 self.fit_whole_map()
             return
-        if self.settings.follow_player:
+        if self.link_follow_active():
+            if dimensions_changed or new_scene:
+                self.link.follow.restore_layout()
+        elif self.follow_8111_enabled():
             if (first or new_scene) and self._area_editor is None and (
                     self._player_obj is None or self._objs_stale):
                 self.fit_whole_map()
@@ -1383,7 +1457,7 @@ class MapView(QGraphicsView):
                  and not is_spawn(o) and not o.is_player and not target_kind(o)
                  and not is_fire_control(o)]
         # [后加] 完全数据链模式只抑制地图动态显示
-        # 保留原始 objs 和玩家位置，供视角跟随使用
+        # 保留原始 objs 和玩家位置，视角由跟随模式单独决定
         if self.hide_8111:
 
             units = []
@@ -1400,7 +1474,7 @@ class MapView(QGraphicsView):
         players = [o for o in objs if not o.is_segment and o.is_player]
         if record_tracks and not stale and not public_layout:
             self._record_flight_position(players[0] if players else None)
-        follow = bool(players and self.settings.follow_player and not self._area_editor and not stale)
+        follow = bool(players and self.follow_8111_enabled() and not self._area_editor and not stale)
         if follow:
             self._update_follow_scale()
 

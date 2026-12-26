@@ -166,6 +166,8 @@ class MainWindow(FramelessWindow):
 
         # 界面偏好(右列面板显隐/折叠)。只存 6 个布尔值 —— 与"载具识别不落盘"是两码事。
         self.ui_prefs = ui_prefs
+        self._ui_save_timer = QTimer(self, singleShot=True, interval=300)
+        self._ui_save_timer.timeout.connect(self._save_ui_prefs)
         self._chat_status = tr("已开启，等待外语消息")
         self._chat_translator = ChatTranslator(self)
         self._chat_translator.translated.connect(self._on_chat_translated)
@@ -236,6 +238,11 @@ class MainWindow(FramelessWindow):
 
         # [后加] 数据链地图
         self.link_map = LinkMap(self)
+        # 数据链先加载已有自定义键，再登记窗口快捷键。
+        self._view_shortcuts = {}
+        self._add_view_action("sidebar", "Ctrl+B", self.toggle_sidebar)
+        self._add_view_action("fullscreen", "F11", self.toggle_fullscreen)
+        self.sync_view_controls()
 
         if self.dma_mode.enabled:
             self.link_map.resume()
@@ -270,8 +277,6 @@ class MainWindow(FramelessWindow):
         self.roster_panel.clear_requested.connect(self._clear_roster)
         self.roster_panel.alive_only_changed.connect(self._on_alive_only)
         self.roster_panel.highlight_killers_changed.connect(self._on_highlight_killers)
-        self._roster_width_timer = QTimer(self, singleShot=True, interval=300)
-        self._roster_width_timer.timeout.connect(self._save_ui_prefs)
         self.roster_panel.name_width_changed.connect(self._on_roster_name_width)
         # 威胁告警面板 ↔ 检测器/地图/音效 的接线(半径改动即生效并持久化)
         self._wire_threat_alerts()
@@ -295,6 +300,8 @@ class MainWindow(FramelessWindow):
 
         QTimer.singleShot(0, self._maybe_show_unconnected)
         self._refresh_context()
+        if ui_prefs.window_fullscreen:
+            self.set_fullscreen(True)
 
     def edit_game_nickname(self) -> None:
         """改游戏昵称: 先原子写回 config.yaml, 成功后才更新内存与识别池。
@@ -624,16 +631,62 @@ class MainWindow(FramelessWindow):
         self._save_ui_prefs()
         self._sync_window_layout()
 
-    def _remember_workspace_split(self, _position, _index) -> None:
+    def _add_view_action(self, name, key, callback):
+        self.add_view_button(name, callback)
+        shortcut = QShortcut(self)
+        shortcut.setAutoRepeat(False)
+        shortcut.activated.connect(callback)
+        self._view_shortcuts[name] = key, shortcut
+
+    def sync_view_controls(self):
+        """已保存的数据链键优先。更换绑定后立即恢复空出的窗口快捷键。"""
+        taken = (self.link_map.hotkey, self.link_map.player.opt["hotkey_key"])
+        collapsed = self.ui_prefs.sidebar_collapsed
+        full = self.ui_prefs.window_fullscreen
+        labels = {
+            "sidebar": (collapsed, tr("展开侧栏") if collapsed else tr("收起侧栏")),
+            "fullscreen": (full, tr("退出全屏") if full else tr("进入全屏")),
+        }
+        for name, (key, shortcut) in self._view_shortcuts.items():
+            button = self.caption_buttons[name]
+            button.restore, action = labels[name]
+            shortcut.setKey(QKeySequence() if key in taken else QKeySequence(key))
+            hint = tr("{0} 已被数据链占用", key) if key in taken else key
+            button.set_label(f"{action} ({hint})")
+            button.update()
+
+    def toggle_fullscreen(self):
+        self.ui_prefs.window_fullscreen = not self.ui_prefs.window_fullscreen
+        self.set_fullscreen(self.ui_prefs.window_fullscreen)
+        self.sync_view_controls()
+        self._save_ui_prefs()
+
+    def toggle_sidebar(self):
+        prefs = self.ui_prefs
+        if not prefs.sidebar_collapsed:
+            self._remember_workspace_split()
+        prefs.sidebar_collapsed = not prefs.sidebar_collapsed
+        self._sync_window_layout(restore_split=True)
+        # Qt 为每个父控件保留最后获得焦点的子控件，隐藏期间页面可能已切回战况。
+        focus = self.right_widget.focusWidget()
+        if prefs.sidebar_collapsed or focus is None or not focus.isVisible():
+            self.map_view.setFocus()
+        else:
+            focus.setFocus()
+        self.link_map.player.sync()
+        self.sync_view_controls()
+        self._save_ui_prefs()
+
+    def _remember_workspace_split(self, _position=None, _index=None) -> None:
         """记下拖动分隔条后的比例; 横竖屏各存一份, 下次切回来按比例还原。"""
         first, second = self.split.sizes()
-        if first + second:
+        if first and second and not self.ui_prefs.sidebar_collapsed:
             if self._portrait:
                 self._portrait_map_fraction = first / (first + second)
             else:
                 self._landscape_sidebar_fraction = second / (first + second)
 
-    def _sync_window_layout(self) -> None:
+    def _sync_window_layout(self, *, restore_split=False) -> None:
         """把当前宽高落到具体布局: 竖屏右栏挪到底部并给地图限高, 横屏恢复左右分栏。
 
         _portrait 真正翻转时才重挂 widget(改父级/方向成本高), 其余调用只调尺寸,
@@ -648,7 +701,6 @@ class MainWindow(FramelessWindow):
                 self.workspace_layout.insertWidget(0, self.workspace_context)
             else:
                 self.sidebar_layout.insertWidget(0, self.workspace_context)
-            self.workspace_context.show()
             self.sidebar_layout.setContentsMargins(*((0, 0, 0, 0) if portrait else (6, 0, 0, 0)))
             self.sidebar_layout.setSpacing(4 if portrait else 8)
             for button in (*self.sidebar_buttons.values(), self.sidebar_back):
@@ -661,7 +713,10 @@ class MainWindow(FramelessWindow):
             self.map_view.setMaximumHeight(16777215)
             self.split.setOrientation(Qt.Orientation.Vertical if portrait else Qt.Orientation.Horizontal)
             self._sync_workspace_panels()
-        if portrait:
+        self._sync_right_visibility()
+        if self.ui_prefs.sidebar_collapsed:
+            self.map_view.setMaximumHeight(16777215)
+        elif portrait:
             available = self.centralWidget().contentsRect()
             height = (available.height() - self.workspace_context.sizeHint().height()
                       - self.workspace_layout.spacing() - self.split.handleWidth() - 8)
@@ -669,7 +724,7 @@ class MainWindow(FramelessWindow):
             self.map_view.setMaximumHeight(width)
             map_height = min(width, round(height * self._portrait_map_fraction), max(120, height - 245))
             self.split.setSizes([map_height, height - map_height])
-        elif changed:
+        elif changed or restore_split:
             side = round(self.width() * self._landscape_sidebar_fraction)
             self.split.setSizes([self.width() - side, side])
 
@@ -780,7 +835,8 @@ class MainWindow(FramelessWindow):
         self.map_view._scene.selectionChanged.connect(self._on_map_selection_changed)
         self.map_view.interaction_changed.connect(self._refresh_context)
         self._end_edit_shortcut = QShortcut(QKeySequence("Esc"), self)
-        self._end_edit_shortcut.activated.connect(self._end_edit_if_active)
+        self._end_edit_shortcut.setAutoRepeat(False)
+        self._end_edit_shortcut.activated.connect(self._handle_escape)
         # 监听 map_view 方案变更以刷新 combo
         self.map_view.active_scheme_changed.connect(self._refresh_scheme_list)
         # 叠加显示开关(姿态仪/仪表)要**记住**: 陆战时用户每次打开都得手动关掉姿态仪
@@ -957,8 +1013,7 @@ class MainWindow(FramelessWindow):
     def _on_roster_name_width(self, width: int) -> None:
         if 24 <= width <= 4096 and self.ui_prefs.roster_name_width != width:
             self.ui_prefs.roster_name_width = width
-            # 拖动时信号连续触发: 交给 300ms 单次定时器合并成一次写盘
-            self._roster_width_timer.start()
+            self._save_ui_prefs(defer=True)
 
     def _on_battle_state(self, in_battle: bool) -> None:
         """`map_info.valid` 翻转 -> 离开战场(回大厅)或进入新的一局, 清识别池。
@@ -997,8 +1052,10 @@ class MainWindow(FramelessWindow):
         self._refresh_sidebar_settings()
 
     def _sync_right_visibility(self) -> None:
-        """顶部入口始终可用，面板全关后仍可进入设置恢复。"""
-        self.right_widget.setVisible(True)
+        """竖屏时顶部信息区独立于右栏，收起时必须一起隐藏。"""
+        expanded = not self.ui_prefs.sidebar_collapsed
+        self.right_widget.setVisible(expanded)
+        self.workspace_context.setVisible(expanded)
 
     # ---- 区块：侧边栏路由与顶栏状态 ----
     def _toggle_sidebar(self, key: str) -> None:
@@ -1017,9 +1074,15 @@ class MainWindow(FramelessWindow):
         else:
             self._show_sidebar("library" if self._library_mode else "live")
 
+    def _handle_escape(self):
+        if not self._end_edit_if_active() and self.isFullScreen():
+            self.toggle_fullscreen()
+
     def _end_edit_if_active(self):
         if self.map_view._connect_from or self.map_view._area_editor:
             self.map_view.end_editing()
+            return True
+        return False
 
     def _refresh_context(self) -> None:
         if not hasattr(self, "sidebar_back"):
@@ -1056,9 +1119,11 @@ class MainWindow(FramelessWindow):
             hint = tr("连线中")
         elif self._map_locked:
             hint = tr("离线编辑")
-        elif mv.fixed_crop:
+        elif mv.link_follow_active():
+            hint = self.link_map.follow.hint()
+        elif mv.fixed_crop_enabled():
             hint = tr("固定裁切" if mv.fixed_crop_active() else "固定裁切 · 等待网格数据")
-        elif mv.settings.follow_player:
+        elif mv.follow_8111_enabled():
             hint = tr("跟随玩家")
         elif mv.activity_fit_enabled():
             hint = tr("自动放大地图")
@@ -1125,9 +1190,17 @@ class MainWindow(FramelessWindow):
             if key != "library":
                 page.refresh()
 
-    def _save_ui_prefs(self) -> None:
-        """把界面偏好写回 ui_state; UiPrefs.save 失败只返回 None, 不抛异常。"""
-        self.ui_prefs.save(self.data_root)        # 写不进去也不影响使用(内部静默)
+    def _save_ui_prefs(self, *, defer: bool = False) -> None:
+        """连续拖列宽或滚轮缩放时合并写入，其他设置直接保存整份偏好。"""
+        if defer:
+            self._ui_save_timer.start()
+            return
+        self._ui_save_timer.stop()
+        self.ui_prefs.save(self.data_root)
+
+    def _flush_ui_prefs(self) -> None:
+        if self._ui_save_timer.isActive():
+            self._save_ui_prefs()
 
     def set_interface_language(self, target: str) -> bool:
         target = normalize_language(target)
@@ -1367,6 +1440,8 @@ class MainWindow(FramelessWindow):
                 and current is self._desktop_live_map
             ):
                 self.map_view.set_map_info(mi)
+        if self.link_map and self.link_map.active:
+            self.link_map.grid.sync()
         if mi.valid:
             mm = mi.map_min; mM = mi.map_max
             gs = mi.grid_steps
@@ -2720,9 +2795,9 @@ class MainWindow(FramelessWindow):
             e.ignore()
             QTimer.singleShot(400, self.close)
             return
-        if self._roster_width_timer.isActive():
-            self._roster_width_timer.stop()
-            self._save_ui_prefs()
+        self._flush_ui_prefs()
+        self.link_map.timer.stop()
+        self.link_map.follow.reset()
         self._startup_library_timer.stop()
         self._library_timer.stop()
         self._library_cancel.set()

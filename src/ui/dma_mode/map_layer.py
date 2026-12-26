@@ -500,6 +500,8 @@ class Layer:
             return
 
         self.opt[key] = value
+        if key == "show_grid":
+            self.view.link.grid.sync()
 
         t = self.tracks
 
@@ -734,9 +736,10 @@ class Layer:
 
         t = self.tracks
 
-        # 同一次绘制中的所有实体使用同一个时刻
-
-        fraction = self.motion.progress()
+        # 同次绘制共用一个进度。跟随时复用居中时的进度，避免绘制稍晚导致本人图标偏离。
+        fraction = v.link.follow.fraction
+        if fraction is None:
+            fraction = self.motion.progress()
 
         def position(key, xy):
 

@@ -1,6 +1,6 @@
 """数据链地图设置页和悬浮配对按钮。"""
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import QPoint, Qt, QSize, QSignalBlocker
 from PySide6.QtGui import QIcon
 
 from PySide6.QtWidgets import (
@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...agent import mapimg
-from ...i18n import matches_map
+from ...i18n import matches_map, tr
 
 from .map_catalog import SIDES
 from .map_hotkey import DEFAULT, choose_key
@@ -76,12 +76,17 @@ class PairButton(QPushButton):
 
         width, height = self.limits()
 
-        x, y = self.maps.w.ui_prefs.dma_button
-
-        self.move(
-            round(x * width),
-            round(y * height),
-        )
+        win = self.maps.w
+        x, y = win.ui_prefs.dma_button
+        pos = QPoint(round(x * width), round(y * height))
+        if win.isFullScreen():
+            # 临时给右上角窗口按钮让位，不改用户保存的相对位置。
+            corner = self.parentWidget().mapTo(win, pos)
+            controls = win.view_controls
+            if corner.x() + self.width() > win.width() - controls.width():
+                offset = max(0, controls.height() + 4 - corner.y())
+                pos.setY(min(height, pos.y() + offset))
+        self.move(pos)
 
     def mousePressEvent(self, e):
 
@@ -138,6 +143,7 @@ class PairButton(QPushButton):
                 )
 
                 self.maps.w._save_ui_prefs()
+                self.place()
 
                 e.accept()
                 return
@@ -417,6 +423,9 @@ class MapPage(QScrollArea):
 
         title("显示选项")
 
+        self.show_grid = check("show_grid", tr("显示地图网格"))
+        layout.addWidget(self.show_grid)
+
         self.edge = check(
             "edge",
             "敌军超视野预警",
@@ -635,6 +644,10 @@ class MapPage(QScrollArea):
         active = self.m.active
 
         full = active and self.m.full
+
+        self.show_grid.setEnabled(active)
+        with QSignalBlocker(self.show_grid):
+            self.show_grid.setChecked(self.layer.opt["show_grid"])
 
         self.edge.setEnabled(active)
 

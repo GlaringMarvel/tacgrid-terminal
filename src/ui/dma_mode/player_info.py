@@ -28,6 +28,24 @@ GROUPS = (
     ("circle", "圈内"),
 )
 
+PAUSE_RANGE = (1, 30)
+ZOOM_RANGE = (0.25, 50.0)
+
+
+def follow_value(key, value):
+    """读取偏好和调整跟随设置共用同一范围，倍率保留实际精度。"""
+    if key == "follow_enabled":
+        return value is True
+    if key == "follow_pause_s":
+        if type(value) is not int:
+            return 3
+        return max(PAUSE_RANGE[0], min(PAUSE_RANGE[1], value))
+    if key == "follow_zoom":
+        if type(value) is int or (type(value) is float and isfinite(value)):
+            return max(ZOOM_RANGE[0], min(ZOOM_RANGE[1], value))
+        return 2.0
+    raise KeyError(key)
+
 
 def options(raw):
     """读取玩家信息设置，缺失字段使用默认值。"""
@@ -68,6 +86,9 @@ def options(raw):
         if raw.get("hotkey_mode") == "toggle"
         else "hold"
     )
+
+    for key in ("follow_enabled", "follow_pause_s", "follow_zoom"):
+        out[key] = follow_value(key, raw.get(key))
 
     return out
 

@@ -4,7 +4,7 @@
 
 Windows 桌面战术面板，汇总 War Thunder 本地 `127.0.0.1:8111` 接口提供的地图、击杀文案与飞行仪表数据，支持地图标点、手机浏览器只读显示，以及可选的独立数据链模式。
 
-[English](#english) · [开发引导 AGENTS.md](AGENTS.md)
+[English](#english) · [PC 端更新日志](更新日志.md) · [开发引导 AGENTS.md](AGENTS.md)
 
 ## 下载与运行
 
@@ -158,7 +158,7 @@ WTMonitorTerminal 原项目由 Fish-Fy 开发和维护；TacGrid Terminal 非官
 
 TacGrid Terminal is an unofficial fork of WTMonitorTerminal by Fish-Fy, maintained by GlaringMarvel. It is a Windows desktop tactical panel for War Thunder that combines map data, kill messages, and flight instrument readings from the game's local interface at `127.0.0.1:8111`, supports map markers and a read-only phone view, and includes an optional separate data-link mode.
 
-See [AGENTS.md](AGENTS.md) for the developer guide.
+See the [PC changelog (Chinese)](更新日志.md) and the [developer guide](AGENTS.md).
 
 ### Download and run
 

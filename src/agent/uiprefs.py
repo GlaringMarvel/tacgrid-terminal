@@ -88,6 +88,8 @@ class UiPrefs:
     chat_translation: bool = False
     show_ticket_eta: bool = True
     window_layout: str = "auto"
+    sidebar_collapsed: bool = False
+    window_fullscreen: bool = False
     desktop_map_mode: str = "follow"
     phone_map_mode: str = "follow"
     roster_name_width: int = 150
@@ -203,6 +205,8 @@ class UiPrefs:
         out["_flags"] = {
             "language": self.language,
             "window_layout": self.window_layout,
+            "sidebar_collapsed": self.sidebar_collapsed,
+            "window_fullscreen": self.window_fullscreen,
             "desktop_map_mode": self.desktop_map_mode,
             "phone_map_mode": self.phone_map_mode,
             "roster_name_width": self.roster_name_width,
@@ -288,6 +292,8 @@ class UiPrefs:
                 p.roster_name_width = name_width
             p.language = normalize_language(flags.get("language", DEFAULT_LANGUAGE))
             layout = flags.get("window_layout")
+            p.sidebar_collapsed = _bool(flags.get("sidebar_collapsed"), False)
+            p.window_fullscreen = _bool(flags.get("window_fullscreen"), False)
             if isinstance(layout, str) and layout in WINDOW_LAYOUTS:
                 p.window_layout = layout
             for key in ("desktop_map_mode", "phone_map_mode"):
