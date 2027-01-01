@@ -5,6 +5,7 @@
 """
 
 from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor
 
 from .ammo_info import (
     allowed,
@@ -14,9 +15,23 @@ from .ammo_info import (
     options,
 )
 
-from .map_tracks import row_key
+from .map_tracks import inside, row_key
+from .missile_threat import Assessment, evaluate
+from .threat_paint import draw_reticle, missile_line, reticle_extent
 
 from .player_layer import caption
+
+
+AMMO_ICON_PX = 24
+
+
+def _marked(hint, cfg):
+    # 沿用旧四弧开关的偏好键，升级后保留原勾选状态。
+    return hint is not None and hint.force_icon and cfg["arcs_enabled"]
+
+
+def _radius(marked):
+    return reticle_extent(AMMO_ICON_PX) if marked else AMMO_ICON_PX / 2
 
 
 class AmmoLayer:
@@ -41,14 +56,16 @@ class AmmoLayer:
         self.angles = {}
 
         self.visible = []
+        self.assessment = Assessment(None, {})
+        self.alerts = {}
         self.labels = {}
 
         self.scale = None
 
     def observe(self, frame, dots, me):
-        """接收当前快照中的全部图内弹药。
+        """接收图内弹药和可能产生屏外提示的 v4 火箭弹。
 
-        使用协议v2稳定编号关联位置、方向和信息。
+        使用 entity_id 关联位置、方向和信息。
         终端筛选不影响实体编号的连续性。
         """
 
@@ -85,12 +102,17 @@ class AmmoLayer:
 
         self.labels.clear()
         self.visible.clear()
+        self.alerts.clear()
+        warning = self.opt["missile_warning"]
+        self.assessment = evaluate(self.frame, me, warning)
 
         for key, d in self.dots.items():
 
             cfg = self.opt[d.kind]
 
-            if not cfg["draw"]:
+            hint = self.assessment.rockets.get(key) if warning["enabled"] else None
+            forced = hint is not None and hint.force_icon
+            if not forced and (not cfg["draw"] or not inside(d.xy)):
                 continue
 
             values = metrics(
@@ -99,11 +121,21 @@ class AmmoLayer:
                 self.frame.air_mode,
             )
 
-            if allowed(cfg["filters"], values):
+            # 黄档及以上图标与上标一起绕过普通开关和三项数值筛选。
+            # 上标内容仍由 paint 按当前战况和信息列逐项选择。
+            if forced or allowed(cfg["filters"], values):
+                self.visible.append((key, d, values))
+                if forced or (hint and hint.level == "outer_q" and warning["outer_enabled"]):
+                    self.alerts[key] = hint
 
-                self.visible.append(
-                    (key, d, values)
-                )
+    def paint_lines(self, p, area, at, position, origin, player_radius):
+        cfg = self.opt["missile_warning"]
+        if not self.alerts or not (cfg["line_enabled"] or cfg["edge_enabled"]):
+            return
+        for key, hint in self.alerts.items():
+            target = at(*position(key, self.dots[key].xy))
+            missile_line(p, area, origin, target, hint, cfg,
+                         source_radius=_radius(_marked(hint, cfg)), player_radius=player_radius)
 
     def paint(
         self,
@@ -156,7 +188,12 @@ class AmmoLayer:
                 q,
                 d,
                 angle=self.angles[key],
+                size=AMMO_ICON_PX,
             )
+            hint = self.alerts.get(key)
+            marked = _marked(hint, self.opt["missile_warning"])
+            if marked:
+                draw_reticle(p, q, AMMO_ICON_PX, QColor(*hint.rgb))
 
             # 数据过期、离开战况页时不显示文字
 
@@ -207,7 +244,7 @@ class AmmoLayer:
             if pics:
 
                 blocks.append(
-                    (q, pics)
+                    (q, pics, _radius(marked))
                 )
 
         # ------------------------------------------
@@ -225,10 +262,10 @@ class AmmoLayer:
             Qt.IntersectClip,
         )
 
-        for q, pics in blocks:
+        for q, pics, radius in blocks:
 
-            # 文字底边贴近图标上方，保留一点缝隙
-            top = q.y() - 14
+            # 为准星顶部刻线留出空间，普通弹药保持原有文字位置。
+            top = q.y() - radius - 2
 
             for pm in reversed(pics):
 

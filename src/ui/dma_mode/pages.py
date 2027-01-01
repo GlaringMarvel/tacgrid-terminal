@@ -6,8 +6,9 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QGroupBox,
     QLabel,
     QPushButton,
@@ -15,6 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from ...i18n import tr
+from .net.protocol import SNAP_LAYOUT
 
 
 # 网络状态页对应的 DMA_TABS key：与 nav_buttons.DMA_TABS 第 4 项保持一致。
@@ -34,6 +38,8 @@ class DmaPage(QScrollArea):
         * 状态文字用 500ms 的 QTimer 刷新，且只在页面可见时运行，
           网络线程本身与页面显隐无关（关掉页面照常收数据）。
     """
+
+    connection_changed = Signal()
 
     def __init__(
         self,
@@ -114,6 +120,23 @@ class DmaPage(QScrollArea):
     ) -> None:
         """网络状态页：连接状态 + 数据接收两块只读文本，外加“重新读取配置并连接”按钮。"""
 
+        selector = QGroupBox(tr("连接来源"))
+        controls = QVBoxLayout(selector)
+        self.source = QComboBox()
+        self.source.addItem("Hub", "hub")
+        self.source.addItem(tr("FRP 直连"), "frp")
+        self.source.setCurrentIndex(self.source.findData(self.client.get_network_status().source))
+        controls.addWidget(self.source)
+        self.connect_button = QPushButton(tr("切换并连接"))
+        self.connect_button.clicked.connect(lambda: self._connect(self.source.currentData()))
+        controls.addWidget(self.connect_button)
+        self.config_error = QLabel()
+        self.config_error.setWordWrap(True)
+        self.config_error.setTextFormat(Qt.PlainText)
+        self.config_error.hide()
+        controls.addWidget(self.config_error)
+        layout.addWidget(selector)
+
         connection_box = QGroupBox("连接状态")
         connection_layout = QVBoxLayout(connection_box)
 
@@ -143,21 +166,19 @@ class DmaPage(QScrollArea):
 
         layout.addWidget(self.error_text)
 
-        # 重连 = 让网络线程结束当前会话并重新读取 net_client.json
+        # 重连保持实际来源，未提交的下拉选择不生效。
         self.reconnect_button = QPushButton(
             "重新读取配置并连接"
         )
 
         self.reconnect_button.clicked.connect(
-            self.client.reconnect
+            lambda: self._connect(None)
         )
 
         layout.addWidget(self.reconnect_button)
 
-        config_hint = QLabel(
-            "网络配置文件位于程序目录下的 net_client.json。\n"
-            "修改配置后，点击上方按钮即可重新连接。"
-        )
+        config_hint = QLabel(tr("每次启动默认选择 Hub。两份配置独立，断线不会自动切换。")
+                             + "\nHub · net_client.json\nFRP · net_client.frp.json")
 
         config_hint.setWordWrap(True)
         config_hint.setProperty("muted", True)
@@ -168,6 +189,16 @@ class DmaPage(QScrollArea):
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self.refresh)
+
+    def _connect(self, source):
+        error = self.client.reconnect() if source is None else self.client.switch_source(source)
+        self.config_error.setVisible(bool(error))
+        if error:
+            name = source or self.client.get_network_status().source
+            self.config_error.setText(f"{name.upper()} · {tr(error)}")
+        else:
+            self.connection_changed.emit()
+        self.refresh()
 
     def refresh(self) -> None:
         """把 NetClient 的最新状态刷到文字上；由 controller 切页和 500ms 定时器调用。"""
@@ -212,24 +243,31 @@ class DmaPage(QScrollArea):
             source = "等待数据"
 
         protocol = (
-            f"v{status.protocol_version}"
+            tr("v{0} · 布局 {1}", status.protocol_version, SNAP_LAYOUT)
             if status.protocol_version
             else "—"
         )
-        compression = (
-            ("LZ4 块" if status.lz4 else "无压缩")
-            if status.protocol_version
-            else "—"
-        )
+        actual = tr("FRP 直连") if status.source == "frp" else "Hub"
+        hb = ("LZ4" if status.heartbeat_lz4 else tr("无压缩")) if status.heartbeat_connected else "—"
+        data = ("LZ4" if status.data_lz4 else tr("无压缩")) if status.data_connected else "—"
+        if snapshot is None:
+            capability = tr("等待有效快照")
+        elif snapshot.version != 4 or snapshot.fallback:
+            capability = tr("当前数据流不提供 v4 告警")
+        else:
+            capability = tr("导弹关系与参考点") if snapshot.air_mode else tr("导弹关系、参考点与炮口方向")
 
         self.connection_text.setText(
             "\n".join([
-                f"运行状态　{status.status_text}",
+                tr("连接来源　{0}", actual),
+                f"运行状态　{tr(status.status_text)}",
                 f"心跳连接　{heartbeat}",
                 f"心跳延迟　{ping}",
                 f"数据来源　{source}",
-                f"下行协议　{protocol}　压缩　{compression}",
-                f"当前服务器　{server_id}",
+                f"下行协议　{protocol}",
+                f"HB · {hb}　Data · {data}",
+                tr("协议能力　{0}", capability),
+                tr("数据节点　{0}", server_id),
                 f"服务器数量　{len(status.servers)}",
             ])
         )
@@ -254,6 +292,11 @@ class DmaPage(QScrollArea):
                 f"第三段数量　{len(snapshot.rockets)}",
                 f"第四段数量　{len(snapshot.bombs)}",
             ])
+            if snapshot.version == 4 and not snapshot.fallback:
+                if not any(r.tracking_flags for r in snapshot.rockets):
+                    lines.append(tr("本帧未收到导弹关系或参考点"))
+                if not snapshot.air_mode and not any(r.gun_direction for r in snapshot.players):
+                    lines.append(tr("本帧未收到有效炮口方向"))
 
         else:
             # 注意: 快照为 None 与“合法空快照（四段都是 ()）”是两回事，这里分开显示
@@ -266,7 +309,7 @@ class DmaPage(QScrollArea):
 
         if status.last_error:
             self.error_text.setText(
-                f"最近错误　{status.last_error}"
+                f"最近错误　{tr(status.last_error)}"
             )
 
     # ---- 页面生命周期 ----

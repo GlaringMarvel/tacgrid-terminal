@@ -139,7 +139,7 @@ class PlayerFollow:
         return row_key("p", me, frame.seq), xy
 
     def sync(self, *, has_snapshot=True):
-        """在 sync_motion 之后更新视角。断流时图层可能仍保留上一帧。"""
+        """在 sync_motion 之后更新视角，失效时立即停止旧目标的移动。"""
         self._has_snapshot = has_snapshot
         self._step()
 

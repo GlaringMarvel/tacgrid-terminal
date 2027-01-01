@@ -49,6 +49,16 @@ DEFAULTS: dict[str, dict[str, bool]] = {
 }
 
 
+def _player_display(raw: dict) -> dict:
+    """V4 布局 2 停用装填。读写副本时只移除三列旧键，保留其他偏好。"""
+    display = copy.deepcopy(raw)
+    for name in ("default", "hotkey", "circle"):
+        group = display.get(name)
+        if isinstance(group, dict):
+            group.pop("reload", None)
+    return display
+
+
 def _bool(value: Any, default: bool) -> bool:
     """宽容取布尔: 只认真正的 bool, 其余(含 0/1、字符串)一律回落 default。"""
     return value if isinstance(value, bool) else default
@@ -219,9 +229,7 @@ class UiPrefs:
             "datalink_squadmates": list(
                 self.datalink_squadmates
             ),
-            "datalink_player_display": copy.deepcopy(
-                self.datalink_player_display
-            ),
+            "datalink_player_display": _player_display(self.datalink_player_display),
             "datalink_ammo_display": copy.deepcopy(
                 self.datalink_ammo_display
             ),
@@ -316,9 +324,7 @@ class UiPrefs:
 
             if isinstance(player, dict):
 
-                p.datalink_player_display = (
-                    copy.deepcopy(player)
-                )
+                p.datalink_player_display = _player_display(player)
 
             ammo = flags.get(
                 "datalink_ammo_display"

@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+SOURCES = {"hub": "net_client.json", "frp": "net_client.frp.json"}
+
 
 @dataclass(frozen=True, slots=True)
 class NetConfig:
@@ -22,6 +24,7 @@ class NetConfig:
     key: str = field(repr=False)
     cid: str
     preferred_server: int | None
+    source: str = "hub"
 
 
 def load_client_id(data_root: Path) -> str:
@@ -57,23 +60,27 @@ def load_config(
     root: Path,
     data_root: Path,
     manual: bool = False,
+    *,
+    source: str = "hub",
 ) -> NetConfig | None:
-    """读取 net_client.json；返回 None 表示 auto_connect=false 且不是手动重连。
+    """按来源读取独立配置；返回 None 表示 auto_connect=false 且不是手动重连。
 
     所有字段都做基本校验，坏配置统一抛 ValueError（文案直接给界面显示）。
-    manual=True 用于界面上的“重新读取配置并连接”，此时忽略 auto_connect。
+    manual=True 用于界面上的手动切换和重连，此时忽略 auto_connect。
     """
 
-    path = root / "net_client.json"
+    if source not in SOURCES:
+        raise ValueError("未知连接来源")
+    path = root / SOURCES[source]
 
     if not path.is_file():
-        raise ValueError("缺少 net_client.json")
+        raise ValueError(f"缺少 {path.name}")
 
     try:
         # utf-8-sig：用户用记事本保存带 BOM 的 JSON 也能读
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, UnicodeError) as exc:
-        raise ValueError("net_client.json 格式错误") from exc
+        raise ValueError(f"{path.name} 格式错误") from exc
 
     if not isinstance(raw, dict):
         raise ValueError("网络配置必须是 JSON 对象")
@@ -113,4 +120,5 @@ def load_config(
         key=key,
         cid=load_client_id(data_root),
         preferred_server=preferred,
+        source=source,
     )

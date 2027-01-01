@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from ...agent.mapobj import TEAM_COLORS
 from ...agent.roster import normalize_key
+from ...i18n import tr
 
 
 class PlayerListPanel(QWidget):
@@ -94,7 +95,7 @@ class PlayerListPanel(QWidget):
         # 数据状态提示
 
         self.note = QLabel(
-            "数据链中断 · 已停留在最后一帧"
+            tr("数据链中断 · 等待新数据")
         )
 
         self.note.setWordWrap(True)
@@ -438,7 +439,7 @@ class PlayerListPanel(QWidget):
 
         # 右键菜单打开期间可能发生换局
 
-        if action is None or d.epoch != epoch:
+        if action is None or d.epoch != epoch or d.expired():
             return
 
         if action is mark:

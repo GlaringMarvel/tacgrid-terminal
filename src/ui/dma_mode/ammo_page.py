@@ -20,6 +20,8 @@ from .ammo_info import (
 )
 
 from .player_info import GROUPS
+from ...i18n import tr
+from .warning_controls import MissileControls
 
 
 class AmmoPage(QScrollArea):
@@ -81,11 +83,9 @@ class AmmoPage(QScrollArea):
             "全部取消时只保留图标。"
         )
 
-        label(
-            "收到的弹药统一按敌军显示。"
-            "满足任一已启用的隐藏条件就不绘制，"
-            "缺值跳过，等于阈值保留。"
-        )
+        label(tr("弹药没有队伍字段。普通弹药满足任一隐藏条件就不绘制，缺值跳过，等于阈值保留。"))
+        self.missile = MissileControls(maps)
+        box.addWidget(self.missile)
 
         # ------------------------------------------
         # 火箭弹与炸弹分别建立设置区域

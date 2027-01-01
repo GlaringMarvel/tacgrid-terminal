@@ -3,17 +3,19 @@
 from math import copysign, dist, hypot, isfinite
 
 from ...agent.roster import is_self, normalize_key
+from .warning_options import aim_options
 
 
-# 玩家设置页面的九项信息
+# 玩家设置页面的信息矩阵
 
 FIELDS = (
     ("player", "玩家 ID"),
     ("vehicle", "载具型号"),
     ("distance", "与本人距离"),
     ("altitude", "高度"),
-    ("heading", "载具朝向"),
-    ("reload", "装填时间"),
+    ("heading", "车体朝向"),
+    ("gun_heading", "炮口朝向"),
+    # ("reload", "装填时间"),  # V4 布局 2 停用装填
     ("invuln", "无敌保护"),
     ("speed", "速度（空战）"),
     ("closure", "接近率（空战）"),
@@ -50,7 +52,8 @@ def follow_value(key, value):
 def options(raw):
     """读取玩家信息设置，缺失字段使用默认值。"""
 
-    out = {}
+    raw = raw if isinstance(raw, dict) else {}
+    out = {"aim_warning": aim_options(raw.get("aim_warning"))}
 
     for group, _ in GROUPS:
 
@@ -184,14 +187,24 @@ def identify(frame, nick, *, include_dead=False):
             hits[0] if include_dead else None
         ), "本人已阵亡"
 
+    if not all(map(isfinite, hits[0].pos)):
+        return (hits[0] if include_dead else None), "本人位置无效"
     return hits[0], "已识别本人"
+
+
+def warning_target(frame, me):
+    """个人告警只认当前正式帧内唯一、存活且位置有效的友方本人。"""
+    return (frame is not None and frame.version == 4 and not frame.fallback
+            and me is not None and not me.enemy and not me.state and me.entity_id != 0
+            and me.entity_id not in frame.ambiguous_entity_ids
+            and all(map(isfinite, me.pos)) and any(r is me for r in frame.players))
 
 
 def angle(yaw):
     """数据链水平朝向转换为地图屏幕角度。
 
-    后端 yaw：16 位数值表示完整一圈，游戏 +X 为 0、向 +Y 为正。
-    地图 +X→右、+Y→上，绘制用 0=屏幕上方、顺时针增大的角度。
+    后端 yaw：16 位数值表示完整一圈，以地图水平面 +X 为 0。
+    地图 +X→右、+Z→上，绘制用 0=屏幕上方、顺时针增大的角度。
 
     因此屏幕角 = (90° − 游戏 yaw) mod 360°。
     """

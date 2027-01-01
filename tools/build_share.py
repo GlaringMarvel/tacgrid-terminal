@@ -183,6 +183,7 @@ def audit(payload, work, tokens, map_files=()):
             continue
         relative = file.relative_to(payload)
         if (any(part in blocked_names for part in relative.parts) and relative not in map_files
+                or file.name.lower() in {"net_client.json", "net_client.frp.json", "net_client.id"}
                 or file.suffix.lower() in blocked_extensions):
             findings.append(str(relative) + ":forbidden-file")
         check_text(str(relative), tokens, str(relative) + ":path", findings)

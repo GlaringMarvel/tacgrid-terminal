@@ -187,7 +187,10 @@ class LinkMap(QObject):
             # 玩家目录先接受快照
             # 即使当前地图没有坐标，也能正常更新玩家名单
 
+            epoch = self.directory.epoch
             frame = self.directory.accept(s)
+            if self.directory.epoch != epoch:
+                self.follow.reset()
 
             # 地图和玩家列表使用同一份快照
 
@@ -207,7 +210,7 @@ class LinkMap(QObject):
                 self.player
             )
 
-            self.follow.sync(has_snapshot=s is not None)
+            self.follow.sync(has_snapshot=frame is not None)
 
     def refresh(self):
 

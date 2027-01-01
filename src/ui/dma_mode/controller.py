@@ -208,6 +208,7 @@ class DmaModeController:
                 title,
                 client=self.net,
             )
+            page.connection_changed.connect(self.win.link_map.tick)
         self.win.sidebar_stack.addWidget(page)
         self._pages[key] = page
         return page

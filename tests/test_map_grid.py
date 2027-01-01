@@ -21,7 +21,7 @@ from src.ui.dma_mode.controller import NetClient
 from src.ui.main_window import MainWindow, Poller
 
 
-class PairedGridTests(unittest.TestCase):
+class MapWindowCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
@@ -48,15 +48,19 @@ class PairedGridTests(unittest.TestCase):
         (root / "dma_map_config.json").write_text(
             json.dumps({"version": 1, "pairs": [pair]}), encoding="utf-8")
 
-        with patch.object(NetClient, "start"), patch.object(Poller, "start"):
-            self.win = MainWindow(cfg, root)
-        self.addCleanup(self.win.deleteLater)
-        self.addCleanup(self.win.close)
+        self.win = self.make_window(cfg, root)
         self.win._on_connection(True)
         self.link = self.win.link_map
         self.ground = MapInfo(valid=True, hud_type=1, grid_zero=(-1024, 1024),
                               grid_size=(2048, 2048), grid_steps=(256, 256))
         self.air = replace(self.ground, hud_type=0, grid_steps=(512, 512))
+
+    def make_window(self, cfg, root):
+        with patch.object(NetClient, "start"), patch.object(Poller, "start"):
+            window = MainWindow(cfg, root)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        return window
 
     def show_pair(self):
         for name, info in (("ground", self.ground), ("air", self.air)):
@@ -71,6 +75,8 @@ class PairedGridTests(unittest.TestCase):
         self.assertFalse(self.link.grid.isVisible())
         self.win._on_map(self.link.cat.image("air").copy(), "air")
 
+
+class PairedGridTests(MapWindowCase):
     def test_restores_target_grid_without_reloading_image(self):
         self.show_pair()
         view = self.win.map_view

@@ -36,7 +36,8 @@ Windows 桌面战术面板，汇总 War Thunder 本地 `127.0.0.1:8111` 接口�
 | `data/` | 首次运行创建 | 本机数据：`maps` 地图缓存、`schemes` 方案、`ui_state.json` 界面偏好、`statics.json` 对局静态要素缓存、`net_client.id` 客户端标识、诊断记录等。升级时保留。 |
 | `data/maps/` | 可选，数据链地图需要 | 底图、缩略图和布局索引；由 Release 的 `maps.zip` 解压到 `data\` 得到，也可以运行过程中从游戏自动缓存。 |
 | `dma_map_config.json` | 仅数据链 | 数据链地图配对与本地坐标范围配置；使用 Release 附件或源码根目录版本，放到程序根目录；只读，修改后需重启。 |
-| `net_client.json` | 仅数据链 | 数据链网络配置，含密钥和服务器地址。**不要提交到 Git 或公开分享**。 |
+| `net_client.json` | 仅数据链 | 默认 Hub 的地址、密钥和连接偏好。**不要提交或公开分享**。 |
+| `net_client.frp.json` | 可选 | FRP 直连的独立配置，字段与 Hub 相同。**不要提交或公开分享**。 |
 | `net_client.example.json` | 示例 | 可公开的占位模板；真实密钥和服务器地址不要放进示例。当前 Release 未附，需从源码仓库复制。 |
 
 ### 可选：启用数据链
@@ -50,9 +51,10 @@ Windows 桌面战术面板，汇总 War Thunder 本地 `127.0.0.1:8111` 接口�
 1. 将 `net_client.example.json` 复制为 `net_client.json`；示例中的 `auto_connect` 为 `false`，`client_key` 为空。
 2. 填写后端的 `heartbeat_host` / `heartbeat_port` 和 32 位十六进制 `client_key`，把 `auto_connect` 改为 `true`（或按网络状态页的提示手动重连）。
 3. 将 `dma_map_config.json` 放在程序根目录；将 Release 的 `maps.zip` 解压到程序目录的 `data\`，形成 `data\maps`。
-4. 数据链协议为 v2，前后端版本必须一致。`net_client.json` 和 `data/net_client.id` 属于本机配置/标识，不随程序发布。
+4. 每次启动默认选择 Hub。如需备用直连，再从同一模板创建 `net_client.frp.json`，填写直连地址和密钥。服务端返回的数据节点地址也须可达。进入「数据链 → 网络状态」，选「FRP 直连」并点「切换并连接」。重连只重读当前来源，断线不自动切源。
+5. Hub 和 FRP 直连都需要支持 **V4 布局 2** 的服务端，心跳口和数据口均须确认该布局。旧版服务无法连接，客户端不会自动降版。心跳已连接但数据口不可用时，仍可接收仅玩家的降级流。炮口方向、瞄准与导弹告警需要正式流提供相应字段。两份网络配置和 `data/net_client.id` 都仅供本机使用。
 
-没有 `net_client.json` 时不要启用数据链模式；正常 8111 模式不需要它。
+8111 模式无需网络配置。缺少 FRP 配置不影响 Hub，切换时本地配置检查失败会保留当前连接。
 
 ## 从源码运行（换主机）
 
@@ -98,7 +100,7 @@ Copy-Item config.example.yaml config.yaml
 - `dist\maps.zip`：独立地图包（顶层 `maps\`，解压到程序目录的 `data\` 下）。
 - `dist\dma_map_config.json`：数据链地图配对与坐标范围配置。
 
-发布前请确认三个文件来自可信构建，且附件中没有真实 `net_client.json`、个人 `config.yaml`、`data\`、`data\net_client.id`、诊断日志或个人方案。`.gitignore` 只影响 Git，不会阻止手动压缩；不要直接压缩整个工作目录。当前发布不包含自动更新包或轻量更新包，Release 说明需列出各附件 SHA-256。
+发布前请确认三个文件来自可信构建，且附件中没有真实 `net_client.json`、`net_client.frp.json`、个人 `config.yaml`、`data\`、`data\net_client.id`、诊断日志或个人方案。`.gitignore` 只影响 Git，不会阻止手动压缩。不要直接压缩整个工作目录。当前发布不包含自动更新包或轻量更新包，Release 说明需列出各附件 SHA-256。
 
 `tools\build_share.py` 仍保留上游的隔离 ZIP 构建流程，供需要时使用；它不是当前 Release 附件的生成脚本。若使用它：
 
@@ -128,7 +130,7 @@ Copy-Item config.example.yaml config.yaml
 - 本局载具识别、敌友分组和击杀统计；可选高亮本局击毁过自己的玩家；含击杀流与无线电告警。
 - 飞行仪表与两种姿态仪样式，含飞机倾斜/地平线保持水平样式；有告警与燃油续航提示。
 - 手机浏览器只读显示地图和名单，同一局域网使用；电脑和手机可分别固定陆战图、空战图或跟随载具，手机显示默认关闭。
-- 可选数据链模式：连接独立后端（支持 v2/v3：优先 v3 + LZ4，旧 Hub 自动回退 v2，并上报本人昵称用于房间匹配），显示玩家/载具/弹药、阵亡标记、残影、玩家列表、组队队友、位置平滑、图标与信息展示。数据链需要额外配置，且本仓库不包含 C++ 后端。
+- 可选数据链模式支持 Hub 和 FRP 直连，可显示玩家、载具、弹药、阵亡标记、残影和组队队友。可在玩家设置中选择车体朝向、炮口朝向和瞄准告警，在弹药设置中开启导弹告警。此仓库不含后端。
 
 ## 数据、范围与许可
 
@@ -190,7 +192,8 @@ Paths below are relative to the program root: the directory containing `main.py`
 | `data/` | Created on first run | Local maps, `schemes`, `ui_state.json`, `statics.json`, `net_client.id`, diagnostics, and similar data. Preserve during upgrades. |
 | `data/maps/` | Optional; needed by data-link map layouts | Base images, thumbnails, and layout metadata. Extract the Release's `maps.zip` into `data\` to install the full library; maps can also be cached while playing. |
 | `dma_map_config.json` | Data-link only | Data-link map pairing and local bounds; use the Release asset or the source-tree copy and place it in the program root; read-only, restart after editing. |
-| `net_client.json` | Data-link only | Network settings with secret key and server address. **Never commit or share it.** |
+| `net_client.json` | Data-link only | Default Hub address, secret key and connection preferences. **Never commit or share it.** |
+| `net_client.frp.json` | Optional | Independent FRP direct profile with the same fields. **Never commit or share it.** |
 | `net_client.example.json` | Example | Public placeholder template; contains no real key or server address. The current Release does not include it; copy it from the source tree. |
 
 ### Optional data-link setup
@@ -204,9 +207,10 @@ The data-link mode needs a separate C++ backend (not included in this repository
 1. Copy `net_client.example.json` to `net_client.json`. The example has `auto_connect: false` and an empty `client_key`.
 2. Fill in the backend's `heartbeat_host` / `heartbeat_port` and a 32-character hexadecimal `client_key`, then set `auto_connect` to `true` (or use the network status page to reconnect manually).
 3. Place `dma_map_config.json` at the program root; extract the Release's `maps.zip` into `data\` to create `data\maps` (maps can also come from the live cache).
-4. The data-link protocol is v2 and both ends must match. `net_client.json` and `data/net_client.id` are local configuration/identity and must not be published.
+4. Each launch selects Hub. For direct access, copy the template to `net_client.frp.json` and fill in its own endpoint and key. The advertised data node must also be reachable. In the data-link network status page, select **FRP direct** and click **Switch and connect**. Reconnect reloads the active profile. Switching is manual.
+5. Hub and FRP direct both require **V4 layout 2** on the heartbeat and data ports. The client rejects older versions without retrying a lower version. If only the heartbeat connection is available, the client can still receive a players-only stream. Gun direction, aim warnings and missile warnings require the corresponding fields on a full stream. Keep both profiles and `data/net_client.id` private.
 
-Do not enable the data-link mode without `net_client.json`; normal 8111 mode does not need it.
+Normal 8111 mode needs neither profile. Hub works without an FRP profile. A failed local configuration check leaves the active connection intact.
 
 ### Run from source
 
@@ -244,7 +248,7 @@ The current fork uploads the following three files from `dist\` directly to its 
 - `dist\maps.zip`: separate map pack (top-level `maps\`, to be extracted into `data\` under the program folder).
 - `dist\dma_map_config.json`: data-link map pairing and bounds.
 
-Before publishing, verify that the three files come from a trustworthy build and that they contain no real `net_client.json`, personal `config.yaml`, `data\`, `data\net_client.id`, diagnostics, or personal schemes. `.gitignore` only affects Git and does not sandbox manual archives: do not zip the whole working directory. This fork publishes no automatic or lightweight update packages; list each asset's SHA-256 in the Release notes.
+Before publishing, verify that the three files come from a trustworthy build and that they contain no real `net_client.json`, `net_client.frp.json`, personal `config.yaml`, `data\`, `data\net_client.id`, diagnostics, or personal schemes. Keep local files out of manual archives as well. This fork publishes no automatic or lightweight update packages. List each asset's SHA-256 in the Release notes.
 
 `tools\build_share.py` still provides the upstream isolated ZIP pipeline for when it is needed; it is not the generator for the current release assets. If you use it:
 
@@ -267,7 +271,7 @@ Before publishing, verify that the three files come from a trustworthy build and
 - Match roster, friendly/enemy grouping, kill statistics, optional killer highlighting, kill feed, and radio alerts.
 - Flight instruments, two attitude styles, alerts, and fuel-endurance estimates.
 - Read-only phone browser view over the local network; phone display is off by default.
-- Optional data-link mode: players/vehicles/ammo, death markers, ghosts, player lists, squadmates, smooth positions, icons, and configurable information display.
+- Optional data-link mode supports Hub and FRP direct, players, vehicles, ammunition, death markers, ghosts and squadmates. Player settings include hull and gun direction and aim warnings. Ammunition settings include missile warnings.
 
 ### Data, scope, and license
 

@@ -19,7 +19,7 @@
     * 改四个按钮的名称/图标: 见 nav_buttons.py 顶部说明。
     * 改数据链开关的外观(尺寸/颜色/圆点): 见 mode_switch.py 顶部说明。
     * 改后端通信（协议/连接/重连）: 见 net/ 下各文件顶部说明；
-      网络配置在程序根目录的 net_client.json，客户端标识在 data\net_client.id。
+      网络配置在程序根目录的 net_client.json 和 net_client.frp.json，客户端标识在 data/net_client.id。
       网络接收独立于数据链开关：开关只管界面显隐，关掉后数据仍在收。
       以后要画图时只取 snapshot = self.dma_mode.net.get_latest_snapshot()，
       不要直接碰 Session/Decoder/TCP。
@@ -28,8 +28,13 @@
       首次运行没有该字段时按“关闭（普通模式）”处理。
     * 原“点赞与反馈”按钮及其弹窗实现已在 main_window.py 中整段注释保留，
       恢复方法见该段注释；本目录不依赖原功能。
-    * 本目录只做中文文案（用户要求不做多语言化），不调用 i18n.tr()。
 """
-from .controller import DmaModeController
-
 __all__ = ["DmaModeController"]
+
+
+def __getattr__(name):
+    # 独立使用协议和告警计算时不加载 Qt。
+    if name == "DmaModeController":
+        from .controller import DmaModeController
+        return DmaModeController
+    raise AttributeError(name)

@@ -1,19 +1,9 @@
-"""在不导入 PySide6 的情况下加载 src/ui/dma_mode/net 模块（仅测试用）。"""
-from __future__ import annotations
-
-import importlib
+"""沿用应用导入路径。dma_mode 的 Qt 控制器按需加载。"""
 import sys
-import types
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-NET_DIR = ROOT / "src" / "ui" / "dma_mode" / "net"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-if "dmanet" not in sys.modules:
-    package = types.ModuleType("dmanet")
-    package.__path__ = [str(NET_DIR)]
-    sys.modules["dmanet"] = package
+from src.ui.dma_mode.net import config, protocol, session
 
-protocol = importlib.import_module("dmanet.protocol")
-config = importlib.import_module("dmanet.config")
-session = importlib.import_module("dmanet.session")
+__all__ = ["config", "protocol", "session"]

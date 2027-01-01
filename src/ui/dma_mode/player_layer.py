@@ -1,8 +1,8 @@
 """数据链玩家显示、窗口内快捷键及临时状态。"""
 
 from functools import lru_cache
-from math import ceil, isfinite
-from time import monotonic
+from math import ceil, hypot, isfinite
+# from time import monotonic  # V4 布局 2 停用装填
 
 from PySide6.QtCore import (
     QObject,
@@ -10,7 +10,7 @@ from PySide6.QtCore import (
     QPointF,
     QRectF,
     Qt,
-    QTimer,
+    # QTimer,  # V4 布局 2 停用装填
 )
 
 from PySide6.QtGui import (
@@ -84,6 +84,11 @@ def poly(*points):
     ])
 
 
+def _extent(polygon, stroke):
+    """按含描边的外接半径留白，旋转时告警线端点保持稳定。"""
+    return max(hypot(point.x(), point.y()) for point in polygon) + stroke / 2
+
+
 # 本人三角形，沿用原项目约 21px 的高度
 
 TRIANGLE = poly(
@@ -91,6 +96,7 @@ TRIANGLE = poly(
     (6.3, 10.5),
     (-6.3, 10.5),
 )
+TRIANGLE_RADIUS = _extent(TRIANGLE, 2)
 
 
 # 敌军朝向箭头
@@ -101,6 +107,7 @@ ARROW = poly(
     (0, -12),
     (8, -6),
 )
+ARROW_RADIUS = _extent(ARROW, 3)
 
 
 # 无敌保护盾
@@ -115,6 +122,16 @@ SHIELD = poly(
     (-15, 5),
     (-16, -12),
 )
+SHIELD_RADIUS = _extent(SHIELD, 1.8)
+
+
+def under_radius(row, show):
+    """仅计算当前信息列实际显示的车体箭头或保护盾。"""
+    if "invuln" in show and (row.protect or 0) > 0:
+        return SHIELD_RADIUS
+    if "heading" in show and row.yaw is not None:
+        return ARROW_RADIUS
+    return 0
 
 
 @lru_cache(maxsize=1536)
@@ -194,14 +211,14 @@ class PlayerLayer(QObject):
 
         self.app = QApplication.instance()
 
-        # 装填条有变化时才需要额外刷新
+        # V4 布局 2 停用装填，保留原装填条专用刷新逻辑供查阅。
 
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
+        # self.timer = QTimer(self)
+        # self.timer.setSingleShot(True)
 
-        self.timer.timeout.connect(
-            self.vp.update
-        )
+        # self.timer.timeout.connect(
+        #     self.vp.update
+        # )
 
         # 独立玩家设置
 
@@ -272,9 +289,9 @@ class PlayerLayer(QObject):
 
         self.on = False
 
-        self.timer.stop()
+        # self.timer.stop()
 
-        self.bars = {}
+        # self.bars = {}
 
         self.me = None
         self.frame = None
@@ -371,7 +388,7 @@ class PlayerLayer(QObject):
                 or stream(s) != stream(self.frame)
             ):
 
-                self.bars.clear()
+                # self.bars.clear()
                 self.heading = 0
 
             me, self.status = identify(
@@ -401,7 +418,6 @@ class PlayerLayer(QObject):
             self.nick = nick
             self.frame = s
 
-            # 原地图图标可能补用上一帧的静态资料
             # 玩家文字和身份只使用当前原始快照
 
             self.raw = {}
@@ -705,75 +721,75 @@ class PlayerLayer(QObject):
         p.restore()
 
     # --------------------------------------------------
-    # 装填绿条
+    # V4 布局 2 停用装填绿条及 150 ms 补间
     # --------------------------------------------------
 
-    def bar(self, key, x, now, keep):
-        """计算装填条当前显示长度。
+    # def bar(self, key, x, now, keep):
+    #     """计算装填条当前显示长度。
 
-        X 为后端装填剩余量，满值为 16。
-        100% 宽度 24px，150% 宽度 36px。
+    #     X 为后端装填剩余量，满值为 16。
+    #     100% 宽度 24px，150% 宽度 36px。
 
-        只在新旧长度之间进行视觉补间。
-        不按真实经过秒数推算装填剩余值。
-        """
+    #     只在新旧长度之间进行视觉补间。
+    #     不按真实经过秒数推算装填剩余值。
+    #     """
 
-        target = min(
-            36.0,
-            24 * x / 16,
-        )
+    #     target = min(
+    #         36.0,
+    #         24 * x / 16,
+    #     )
 
-        # 首次显示直接使用目标长度
+    #     # 首次显示直接使用目标长度
 
-        a, b, start = self.bars.get(
-            key,
-            (target, target, now),
-        )
+    #     a, b, start = self.bars.get(
+    #         key,
+    #         (target, target, now),
+    #     )
 
-        t = (now - start) / 0.15
+    #     t = (now - start) / 0.15
 
-        width = (
-            b
-            if t >= 1
-            else a + (b - a) * t
-        )
+    #     width = (
+    #         b
+    #         if t >= 1
+    #         else a + (b - a) * t
+    #     )
 
-        # 新目标到达时，从当前视觉长度继续过渡
+    #     # 新目标到达时，从当前视觉长度继续过渡
 
-        if b != target:
+    #     if b != target:
 
-            a, b, start = (
-                width,
-                target,
-                now,
-            )
+    #         a, b, start = (
+    #             width,
+    #             target,
+    #             now,
+    #         )
 
-        keep[key] = (
-            a,
-            b,
-            start,
-        )
+    #     keep[key] = (
+    #         a,
+    #         b,
+    #         start,
+    #     )
 
-        # 仅过渡期间进行约 30fps 的额外刷新
+    #     # 仅过渡期间进行约 30fps 的额外刷新
 
-        if (
-            width != b
-            and not self.timer.isActive()
-        ):
+    #     if (
+    #         width != b
+    #         and not self.timer.isActive()
+    #     ):
 
-            self.timer.start(33)
+    #         self.timer.start(33)
 
-        return width
+    #     return width
 
     # --------------------------------------------------
-    # 位于载具图标上层的信息、时间与绿条
+    # 位于载具图标上层的信息与保护时间
     # --------------------------------------------------
 
     def over(self, p, area, hits):
 
-        keep = {}
+        # keep = {}
 
-        now = monotonic()
+        # now = monotonic()
 
         p.save()
 
@@ -845,42 +861,42 @@ class PlayerLayer(QObject):
                     pm,
                 )
 
-            # 装填条
+            # V4 布局 2 停用装填条
             # 值为零、缺失或关闭时立即隐藏
 
-            if (
-                "reload" in show
-                and (r.reload or 0) > 0
-            ):
+            # if (
+            #     "reload" in show
+            #     and (r.reload or 0) > 0
+            # ):
 
-                width = self.bar(
-                    key,
-                    r.reload,
-                    now,
-                    keep,
-                )
+            #     width = self.bar(
+            #         key,
+            #         r.reload,
+            #         now,
+            #         keep,
+            #     )
 
-                p.setPen(Qt.NoPen)
+            #     p.setPen(Qt.NoPen)
 
-                p.setBrush(
-                    QColor("#4ade80")
-                )
+            #     p.setBrush(
+            #         QColor("#4ade80")
+            #     )
 
-                p.drawRoundedRect(
-                    QRectF(
-                        x - width / 2,
-                        y + 20,
-                        width,
-                        3,
-                    ),
-                    1.5,
-                    1.5,
-                )
+            #     p.drawRoundedRect(
+            #         QRectF(
+            #             x - width / 2,
+            #             y + 20,
+            #             width,
+            #             3,
+            #         ),
+            #         1.5,
+            #         1.5,
+            #     )
 
         # 只保留本帧实际显示的装填条
         # 隐藏、阵亡或数据失效时清除对应补间记录
 
-        self.bars = keep
+        # self.bars = keep
 
         # 快捷信息组激活提示
 

@@ -11,12 +11,13 @@ GROUND = {
     "exp_tank_destroyer": "tank_destroyer",
 }
 
-TYPES = set(GROUND) | {
+AIR_VEHICLES = frozenset({
     "exp_bomber",
     "exp_assault",
     "exp_fighter",
     "exp_helicopter",
-}
+})
+TYPES = set(GROUND) | AIR_VEHICLES
 
 # 载具图标的屏幕方盒边长（像素）默认值与允许范围。
 # 只控制数据链载具图标；8111 原项目图标、箭头与弹药图标保持原尺寸。
@@ -44,6 +45,7 @@ def drawable(row, kind, *, mine=False):
 
     return (
         row.state == 0
+        and all(map(isfinite, row.pos))
         and not all(abs(v) < ZERO_POSITION_EPS for v in row.pos)
         and (bool(kind) or mine)
     )
@@ -108,7 +110,14 @@ def inside(xy):
 def stream(s):
     """判断后端数据模式是否发生变化。"""
 
-    return s.mode, s.mode_version, s.fallback
+    return s.stream_epoch, s.mode, s.mode_version, s.fallback, s.air_mode, s.version
+
+
+def new_stream(prev, s):
+    """UI 可多次读到同一个关键帧，也可能直接跳到下一普通帧。"""
+    return (prev is not None and s is not prev and
+            (s is None or (s.keyframe and not s.fallback)
+             or stream(s) != stream(prev) or s.seq < prev.seq))
 
 
 def row_key(part, row, seq):
@@ -232,10 +241,7 @@ class Tracks:
 
             key = row_key("p", r, s.seq)
 
-            names[key] = (
-                r.player_id
-                or self.roster.get(key, "")
-            )
+            names[key] = r.player_id or ""
 
         present = set(names.values())
 
@@ -284,15 +290,6 @@ class Tracks:
 
                 before = old.get(key)
                 a = before.row if before else None
-
-                # 同一份静态资料暂时缺失时沿用上一帧
-                if a and a.rev == r.rev and not r.vehicle_type:
-
-                    r = r._replace(
-                        player_id=r.player_id or a.player_id,
-                        vehicle_id=r.vehicle_id or a.vehicle_id,
-                        vehicle_type=r.vehicle_type or a.vehicle_type,
-                    )
 
                 # 已经离局玩家的关联载具
                 if part == "u" and r.player_id in self.left:
@@ -464,9 +461,12 @@ class Tracks:
 
                 for r in rows:
 
+                    if not all(map(isfinite, r.pos)):
+                        continue
                     xy = project(r, box)
 
-                    if inside(xy):
+                    # v4 屏外威胁需要真实投影，不能提前截断到地图边缘。
+                    if inside(xy) or (kind == "rocket" and s.version == 4 and r.tracking_flags):
 
                         self.ammo.append(
                             Dot(r, kind, "ammo", xy)

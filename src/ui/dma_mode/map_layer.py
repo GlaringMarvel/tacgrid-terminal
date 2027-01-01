@@ -3,7 +3,7 @@
 from functools import lru_cache
 from time import monotonic
 
-from PySide6.QtCore import QByteArray, QPointF, Qt
+from PySide6.QtCore import QByteArray, QPointF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QPainter,
@@ -14,11 +14,15 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QLabel
 
 from ...agent.mapobj import TEAM_COLORS
+from ...i18n import tr as translate
 from ..air_target_icons import make_target_item
 
 from .player_info import active_fields, angle as heading_angle
+from .player_layer import TRIANGLE_RADIUS, under_radius
 from .map_motion import Motion
 from .ammo_layer import AmmoLayer
+from . import gun_threat, threat_paint
+from .threat_paint import draw_reticle
 from math import atan2, degrees
 from pathlib import Path
 import sys
@@ -28,6 +32,9 @@ from PySide6.QtSvg import QSvgRenderer
 
 from .map_tracks import (
     GROUND,
+    AIR_VEHICLES,
+    new_stream,
+    project,
     Tracks,
     ZERO_POSITION_EPS, drawable,
     options,
@@ -56,13 +63,6 @@ COLORS = {
     **TEAM_COLORS,
     "ammo": "#ffdc38",
 }
-
-AIR_VEHICLES = frozenset((
-    "exp_fighter",
-    "exp_bomber",
-    "exp_assault",
-    "exp_helicopter",
-))
 
 def _icon_file(kind, side):
     """返回新图标文件名；非新图标集返回 None。"""
@@ -204,7 +204,7 @@ def icon(kind, side, size=None, squad=False):
 
 
 def _rotate(dot):
-    """数据链图标的绘制角度；目前只有无人机按载具朝向旋转。"""
+    """数据链图标的绘制角度；目前只有无人机按车体朝向旋转。"""
 
     if dot.kind == "drone" and dot.row.yaw is not None:
         return heading_angle(dot.row.yaw)
@@ -282,67 +282,6 @@ def draw_icon(
     return True
 
 
-def draw_reticle(p, q, size):
-    """绘制玩家标记的金色圆环和四向准星。"""
-
-    p.save()
-
-    p.translate(
-        round(q.x()),
-        round(q.y()),
-    )
-
-    p.setBrush(Qt.NoBrush)
-
-    # 图标方盒半边长，额外预留 5 个逻辑像素
-
-    r = size / 2 + 5
-
-    # 先绘制深色轮廓，再绘制金色主体
-
-    for color, width in (
-        ("#222222", 4),
-        ("#FFD60A", 2),
-    ):
-
-        p.setPen(
-            QPen(
-                QColor(color),
-                width,
-            )
-        )
-
-        # 外圆环
-
-        p.drawEllipse(
-            QPointF(),
-            r,
-            r,
-        )
-
-        # 上下左右四条短刻线
-
-        for x, y in (
-            (1, 0),
-            (-1, 0),
-            (0, 1),
-            (0, -1),
-        ):
-
-            p.drawLine(
-                QPointF(
-                    x * (r - 2),
-                    y * (r - 2),
-                ),
-                QPointF(
-                    x * (r + 5),
-                    y * (r + 5),
-                ),
-            )
-
-    p.restore()
-
-
 def edge_point(area, q):
     """计算超视野图标的位置及旋转角度。"""
 
@@ -399,6 +338,10 @@ class Layer:
         self.ammo = AmmoLayer(
             prefs
         )
+        self.pulse = QTimer(view.viewport())
+        self.pulse.setSingleShot(True)
+        self.pulse.setInterval(33)
+        self.pulse.timeout.connect(view.viewport().update)
 
         self.note = QLabel(view.viewport())
 
@@ -425,6 +368,16 @@ class Layer:
         self.motion.clear()
 
         self.ammo.clear()
+        self.guns = {}
+        self.pulse.stop()
+
+    def refresh_warnings(self, player):
+        """复用已同步的当前帧。调节参数不拉取网络数据，也不更新插值起点。"""
+        self.pulse.stop()
+        if self.frame is player.frame and self.frame is self.ammo.frame:
+            self.guns = gun_threat.evaluate(self.frame, player.me, player.opt["aim_warning"])
+            self.ammo.rebuild(player.me)
+        self.view.viewport().update()
 
     def sync_motion(self, player):
         """在地图快照与本人身份完成同步后更新动画。"""
@@ -442,6 +395,9 @@ class Layer:
 
         if self.ammo.frame is not s:
 
+            self.guns = gun_threat.evaluate(s, player.me, player.opt["aim_warning"])
+            if not self.guns:
+                self.pulse.stop()
             self.ammo.observe(
                 s,
                 self.tracks.ammo,
@@ -461,11 +417,7 @@ class Layer:
             and self.ammo.me is not player.me
         ):
 
-            self.ammo.rebuild(
-                player.me
-            )
-
-            self.view.viewport().update()
+            self.refresh_warnings(player)
 
     def reset(self, scene=None, keep_layout=False):
 
@@ -563,6 +515,17 @@ class Layer:
 
         dirty = self.tracks.expire(now)
 
+        if entry is None or not entry.bounds or (s is not None and now - s.received_time >= 3):
+            s = None
+        if new_stream(self.frame, s):
+            self.clear_motion()
+            self.tracks = Tracks()
+            self.frame = None
+            self.stale = s is None
+            self.view.link.player.reset()
+            dirty = True
+            self.view.viewport().update()
+
         msg = ""
 
         if entry is None:
@@ -588,26 +551,7 @@ class Layer:
 
                 self.box = entry.bounds
 
-                # 后端重启后 seq 会从头开始；旧编号上下文不能沿用到新进程。
-                # 普通断流/丢帧不会让 seq 回退，仍按连续身份处理。
-
-                if f is not None and s.seq < f.seq:
-
-                    self.clear_motion()
-
-                    self.tracks = Tracks()
-
-                    player = getattr(
-                        self.view.link,
-                        "player",
-                        None,
-                    )
-
-                    if player is not None:
-                        player.reset()
-
-                    f = None
-
+                self.stale = False
                 self.tracks.observe(
                     f,
                     s,
@@ -622,29 +566,9 @@ class Layer:
 
             if self.frame is None:
 
-                msg = "等待数据链数据…"
-
-            else:
-
-                stale = (
-                    now - self.frame.received_time >= 3
-                )
-
-                dirty |= stale != self.stale
-
-                self.stale = stale
-
-                if stale:
-
-                    if int(now * 2) % 2 == 0:
-
-                        msg = (
-                            "数据链中断 · 已停留在最后一帧"
-                        )
-
-                elif self.frame.fallback:
-
-                    msg = "降级数据（仅玩家）"
+                msg = translate("数据链中断 · 等待新数据") if self.stale else "等待数据链数据…"
+            elif self.frame.fallback:
+                msg = "降级数据（仅玩家）"
 
         if dirty:
             self.view.viewport().update()
@@ -725,6 +649,12 @@ class Layer:
         # 玩家信息控制器
 
         player = v.link.player
+        if (not v.link.active or not v.link.timer.isActive()
+                or self.frame is None or self.stale or monotonic() - self.frame.received_time >= 3
+                or self.frame is not v.link.directory.frame or self.frame is not player.frame):
+            self.pulse.stop()
+            p.restore()
+            return
 
         # 展示圈位于公开布局上方
         # 位于残影、阵亡标记及载具图标下方
@@ -852,7 +782,7 @@ class Layer:
 
         for key, d in t.rows.items():
 
-            # 本人与普通玩家使用相同的协议v2编号键
+            # 本人与普通玩家使用相同的实体编号键
 
             mine = (
                 me is not None
@@ -921,11 +851,11 @@ class Layer:
 
                             show = circle_show
 
-                    # 无人机不显示“载具朝向”箭头，其他显示项保持不变
+                    # 无人机不显示朝向箭头，其他显示项保持不变
 
                     if d.kind == "drone":
 
-                        show = show - {"heading"}
+                        show = show - {"heading", "gun_heading"}
 
                     # 没有任何勾选项时不生成附加信息
 
@@ -968,6 +898,54 @@ class Layer:
                     )
                     visible.add(key)
 
+        directory = v.link.directory
+
+        # 仅完全数据链模式启用地图标记和队友绿色
+        # 必须保证地图和玩家目录属于同一份快照
+
+        effects = (
+            v.link.full
+            and self.frame is directory.frame
+        )
+
+        # 以同一帧本人为线端。混合模式的友军未进入 Tracks，直接用原始投影。
+        aim = player.opt["aim_warning"]
+        if player.me is not None and (self.ammo.alerts or (aim["enabled"] and self.guns)):
+            xy = project(player.me, self.box)
+            if v.link.full:
+                xy = position(row_key("p", player.me, self.frame.seq), xy)
+            origin = at(*xy)
+            # 混合模式和完全模式战况页的本人三角形同尺寸。
+            # 完全模式离开战况页后，本人按普通载具图标绘制。
+            player_radius = TRIANGLE_RADIUS
+            if v.link.full and not player.live:
+                size = vehicle_icon_size(player.me.vehicle_type, self.opt)
+                if size is not None:
+                    player_radius = size / 2
+            p.save()
+            p.setClipRect(area, Qt.IntersectClip)
+            self.ammo.paint_lines(p, area, at, position, origin, player_radius)
+            if aim["enabled"] and self.guns:
+                fields = {key: show for key, _, _, show in hits}
+                for key, hint in self.guns.items():
+                    dot = t.rows.get(key)
+                    if hint.strength > 0 and dot and drawable(dot.row, dot.kind):
+                        start = at(*position(key, dot.xy))
+                        size = vehicle_icon_size(dot.kind, self.opt)
+                        # 从当前可见标记的最外缘留白，兼顾圈内、快捷和默认三列。
+                        show = fields.get(key, ())
+                        extra = under_radius(dot.row, show)
+                        if hint.horizontal and "gun_heading" in show:
+                            extra = max(extra, threat_paint.GUN_TIP + 1)
+                        info = directory.by_key.get(key) if effects else None
+                        if info and info.marked:
+                            extra = max(extra, threat_paint.reticle_extent(size))
+                        threat_paint.aim_line(
+                            p, start, origin, aim, hint.strength, area=area,
+                            icon_size=size, player_radius=player_radius, extra_radius=extra,
+                        )
+            p.restore()
+
         # ----------------------------------------------
         # 第五层：敌军保护盾及朝向箭头
         # ----------------------------------------------
@@ -981,16 +959,6 @@ class Layer:
         # ----------------------------------------------
         # 第六层：玩家与载具图标
         # ----------------------------------------------
-
-        directory = v.link.directory
-
-        # 仅完全数据链模式启用地图标记和队友绿色
-        # 必须保证地图和玩家目录属于同一份快照
-
-        effects = (
-            v.link.full
-            and self.frame is directory.frame
-        )
 
         rings = []
 
@@ -1053,6 +1021,15 @@ class Layer:
                 size,
             )
 
+        if threat_paint.aim_rings(
+            p, area, icons, self.guns, aim, lambda kind: vehicle_icon_size(kind, self.opt)
+        ):
+            if not self.pulse.isActive():
+                self.pulse.start()
+        else:
+            self.pulse.stop()
+        threat_paint.gun_pointers(p, area, at, self.box, hits, self.guns)
+
         # ----------------------------------------------
         # 第七层：火箭弹、炸弹图标与附加信息
         # ----------------------------------------------
@@ -1083,7 +1060,7 @@ class Layer:
             )
 
         # ----------------------------------------------
-        # 第九层：玩家信息文字、无敌时间、装填条
+        # 第九层：玩家信息文字、无敌保护时间
         # ----------------------------------------------
 
         player.over(

@@ -18,11 +18,11 @@ from typing import NamedTuple
 # ---- 协议常量 ----
 # 与后端 src/net/NetProtocol.h 的枚举/常量逐项对应，改协议时两边必须同时改。
 
-# 下游协议版本：v2 为旧版；v3 在每条记录末尾追加 observer_count/confidence_flags，
-# 并可协商 LZ4 块压缩。Hub 同时接受 v2/v3，客户端优先 v3，旧 Hub 拒绝时回退 v2。
-VERSION = 3
-VERSION_V2 = 2
-VERSION_V3 = 3
+# Hub 和 FRP 观看口只接受 V4 布局 2。布局号仅出现在两次握手中。
+VERSION_V4 = 4
+VERSION = VERSION_V4
+VERSIONS = (VERSION,)
+SNAP_LAYOUT = 2
 MAGIC = 0x5744
 
 MAX_BODY = 262144
@@ -31,7 +31,7 @@ MAX_TEXT = 65536
 # 外层帧 flags：仅 Snapshot(19) 可置位，payload 为 [u32 LE raw_len][LZ4 raw block]。
 FRAME_FLAG_LZ4 = 0x80
 
-# v3 记录末尾 confidence_flags 位定义。
+# 记录观测尾部 confidence_flags 位定义。
 CONFIDENCE_STALE = 0x01
 CONFIDENCE_EXTRAPOLATED = 0x02
 
@@ -63,21 +63,30 @@ AIR_MODE = 0x04
 AIR_VEL_KNOWN = 0x01
 SUPER_TIME_KNOWN = 0x02
 YAW_KNOWN = 0x04
-RELOAD_KNOWN = 0x08
+# RELOAD_KNOWN = 0x08  # V4 布局 2 停用装填，此位禁止复用。
 PROTECT_KNOWN = 0x10
+GUN_DIRECTION = 0x20
+
+CONFIRMED = 0x01
+RELEASED = 0x02
+RELATION_MASK = CONFIRMED | RELEASED
+REFERENCE_POINT = 0x04
 
 # 四段容量上限：玩家 / 单位 / 火箭弹 / 炸弹（与后端 NetSnapshot.h 一致）
 CAPACITIES = (64, 768, 1024, 1024)
 
 U16 = struct.Struct("<H")
 U32 = struct.Struct("<I")
+VEC3 = struct.Struct("<3f")
+OBSERVATION = struct.Struct("<BB")
 
 # SNAP 头 33B：magic u16 / 版本 u8 / flags u8 / seq u32 / tick u64 / mode u8 / mver u64 / 4×count u16
 SNAP_HEADER = struct.Struct("<HBBIQBQ4H")
-# 玩家与单位记录：slot u16 / entity_id u32 / rev u32 / 5×u8 / 4×f32 / yaw u16 = 33B；
-# 扩展模式再追加 3×f32 = 45B
-ENTITY_BASE = struct.Struct("<HII5B4fH")
-ENTITY_AIR = struct.Struct("<HII5B4fH3f")
+# V4 布局 2 停用装填，state 后直接读 protect。核心 32/44 B，之后固定有 2 B 观测。
+# ENTITY_BASE = struct.Struct("<HII5B4fH")
+# ENTITY_AIR = struct.Struct("<HII5B4fH3f")
+ENTITY_BASE = struct.Struct("<HII4B4fH")
+ENTITY_AIR = struct.Struct("<HII4B4fH3f")
 # 火箭弹/炸弹记录：slot u16 / entity_id u32 / rev u32 / pos 3×f32 / vel 3×f32 = 34B
 OBJECT_ROW = struct.Struct("<HII6f")
 # META 条目头：section u8 / slot u16 / rev u32 / 字符串个数 u8
@@ -102,8 +111,9 @@ ERROR_TEXT = {
 class ServerError(Exception):
     """后端用 BYE/DBYE 回的错误码；code 见 ERROR_TEXT。"""
 
-    def __init__(self, code: int):
+    def __init__(self, code: int, frame_kind: int | None = None):
         self.code = code
+        self.frame_kind = frame_kind
         super().__init__(
             ERROR_TEXT.get(code, f"服务器错误 {code}")
         )
@@ -131,7 +141,7 @@ class EntityRow(NamedTuple):
     # 以下可选字段：None = 后端未提供有效值；数值 0 是有效值
     yaw: int | None
     air_vel: Vec3 | None
-    reload: int | None
+    # reload: int | None  # V4 布局 2 停用装填
     protect: int | None
     super_time: float | None
 
@@ -139,11 +149,11 @@ class EntityRow(NamedTuple):
     vehicle_id: str | None
     vehicle_type: str | None
 
-    # 仅 v3 记录末尾携带；v2 无此字段时为 None。
-    # observer_count: 当前融合该目标的活跃非冻结观测源数量（1..255）。
+    # Hub 可有多个观测源，FRP 直连固定为 1 / 0。
     # confidence_flags: CONFIDENCE_STALE / CONFIDENCE_EXTRAPOLATED 位掩码。
     observer_count: int | None = None
     confidence_flags: int | None = None
+    gun_direction: Vec3 | None = None
 
 
 class ObjectRow(NamedTuple):
@@ -158,9 +168,12 @@ class ObjectRow(NamedTuple):
 
     id: str | None
 
-    # 仅 v3 存在；v2 为 None。
+    # id 为弹名，目标关联只用数值编号。
     observer_count: int | None = None
     confidence_flags: int | None = None
+    tracking_flags: int = 0
+    target_entity_id: int | None = None
+    reference_point: Vec3 | None = None
 
 
 class DataSnapshot(NamedTuple):
@@ -182,8 +195,11 @@ class DataSnapshot(NamedTuple):
     rockets: tuple[ObjectRow, ...]
     bombs: tuple[ObjectRow, ...]
 
-    # SNAP 内部头里的版本号（2 或 3，与协商版本一致）。
-    version: int = VERSION_V2
+    # SNAP 内部版本。后续本地字段不占线上的字节。
+    version: int = VERSION
+    stream_epoch: tuple[int, int] = (0, 0)
+    ambiguous_entity_ids: frozenset[int] = frozenset()
+    viewer_nick: str | None = None
 
 
 # ---- TCP 帧处理 ----
@@ -209,11 +225,11 @@ def send_frame(writer, kind: int, **fields) -> None:
     )
 
 
-def parse_text(payload: bytes) -> dict[str, str]:
+def parse_text(payload: bytes, *, unique: tuple[str, ...] = ()) -> dict[str, str]:
     """把空格分隔的 KEY=VALUE 文本解析成字典。
 
     严格对齐 Hub 的 ParseKV：只按字面空格切分并跳过连续空格，
-    同名键取首次出现的值；没有 "=" 的片段直接忽略。
+    普通同名键取首次出现的值。握手专用键在折叠前检查重复、裸键和空值。
     """
 
     if len(payload) > MAX_TEXT:
@@ -222,12 +238,33 @@ def parse_text(payload: bytes) -> dict[str, str]:
     result = {}
 
     for item in payload.decode("utf-8").split(" "):
-        if "=" in item:
-            key, value = item.split("=", 1)
-            if key not in result:
-                result[key] = value
+        key, sep, value = item.partition("=")
+        if key in unique and (not value or key in result):
+            raise ValueError("握手字段重复或缺值")
+        if sep and key not in result:
+            result[key] = value
 
     return result
+
+
+def parse_handshake(payload: bytes, *, data: bool, lz4_requested: bool) -> dict[str, str]:
+    """校验观看口 Welcome / DataAck。缺省 code 仅在 ok=1 时表示成功。"""
+    keys = ("v", "snap_layout", "lz4")
+    if data:
+        keys += ("ok", "code")
+    fields = parse_text(payload, unique=keys)
+    if data:
+        code = fields.get("code", "0")
+        if fields.get("ok") == "0" and len(code) == 1 and "1" <= code <= "9":
+            raise ServerError(int(code))
+        if fields.get("ok") != "1" or code != "0":
+            raise ValueError("DataAck 未确认成功")
+    if fields.get("v") != str(VERSION) or fields.get("snap_layout") != str(SNAP_LAYOUT):
+        raise ServerError(1)
+    lz4 = fields.get("lz4", "0")
+    if lz4 not in ("0", "1") or (lz4 == "1" and not lz4_requested):
+        raise ValueError("握手压缩许可错误")
+    return fields
 
 
 def encode_nick(nick: str) -> str:
@@ -309,8 +346,12 @@ def _lz4_block_decompress(src: bytes, raw_len: int) -> bytes:
                 if extra != 255:
                     break
 
-        if match > raw_len - len(dst):
+        remaining = raw_len - len(dst)
+        if match > remaining:
             raise ValueError("LZ4 输出超限")
+        # 与裸块格式及发送端一致，最后一次匹配距末尾至少 12 B，留足 5 B 字面量。
+        if remaining < 12 or remaining - match < 5:
+            raise ValueError("LZ4 块尾不完整")
 
         start = len(dst) - offset
 
@@ -325,13 +366,13 @@ def _lz4_block_decompress(src: bytes, raw_len: int) -> bytes:
 
 
 def decompress_lz4_block(payload: bytes) -> bytes:
-    """解压 Hub 的 LZ4 块封装：u32 LE raw_len + 裸 LZ4 block。
+    """解压观看口的 LZ4 块封装：u32 LE raw_len + 裸 LZ4 block。
 
     解压前先校验 raw_len ∈ [1, 262144]，防解压炸弹；解压后再核对长度。
     优先使用 C 扩展 lz4.block（requirements.txt 已列），未安装时回退纯 Python。
     """
 
-    if len(payload) < 4:
+    if len(payload) < 5:
         raise ValueError("LZ4 数据不足")
 
     raw_len = U32.unpack_from(payload, 0)[0]
@@ -408,9 +449,12 @@ class Wire:
             flags = body[1]
             payload = body[2:]
 
+            if flags and (kind != SNAP or flags != FRAME_FLAG_LZ4):
+                raise ValueError("消息帧标志错误")
+
             if kind in (BYE, DBYE):
                 fields = parse_text(payload)
-                raise ServerError(int(fields.get("code", 0)))
+                raise ServerError(int(fields.get("code", 0)), kind)
 
             if kind in allowed:
                 return kind, flags, payload
@@ -430,12 +474,16 @@ class Decoder:
     共用一份缓存会互相污染 rev。
     """
 
-    def __init__(self, fallback: bool = False, version: int | None = None):
+    def __init__(self, fallback: bool = False, version: int | None = None,
+                 *, lz4_enabled: bool = False):
+        if version is not None and version not in VERSIONS:
+            raise ValueError("仅支持 V4 布局 2")
         self.fallback = fallback
-        # 协商得到的下游协议版本（2/3）；None = 接受任一受支持版本（测试用）。
-        self.version = version
+        self.version = VERSION
+        self.lz4_enabled = lz4_enabled
         # (section, slot) -> (rev, (name1, name2, name3))
         self.meta = {}
+        self.pending_meta = {}
 
     def feed(
         self,
@@ -443,27 +491,32 @@ class Decoder:
         payload: bytes,
         flags: int = 0,
     ) -> DataSnapshot | None:
-        """喂一帧：META 只更新缓存并返回 None，SNAP 返回解析好的快照。
+        """META 暂存到下一份有效 SNAP，只有 SNAP 才返回快照。
 
         flags 为外层帧头标志：SNAP 的 0x80 表示 payload 是长度前缀的 LZ4 块；
         META 与其它消息不允许带压缩标志。接收端必须按标志动态解压，
-        不能假设 v3 的每一帧都一定被压缩。
+        协商了压缩仍然允许明文帧。
         """
 
-        if kind == META:
-            if flags != 0:
-                raise ValueError("META 不支持压缩标志")
-            self._parse_meta(payload)
-            return None
-
-        if kind == SNAP:
-            if flags & ~FRAME_FLAG_LZ4:
-                raise ValueError("SNAP 帧标志错误")
+        try:
+            if kind == META:
+                if flags:
+                    raise ValueError("META 不支持压缩标志")
+                self._parse_meta(payload)
+                return None
+            if kind != SNAP or flags & ~FRAME_FLAG_LZ4:
+                raise ValueError("数据帧类型或标志错误")
             if flags & FRAME_FLAG_LZ4:
+                if not self.lz4_enabled:
+                    raise ValueError("当前通道没有协商压缩")
                 payload = decompress_lz4_block(payload)
             return self._parse_snapshot(payload)
-
-        raise ValueError("非数据消息")
+        except (struct.error, IndexError) as exc:
+            self.pending_meta.clear()
+            raise ValueError("数据帧截断") from exc
+        except (ValueError, ServerError):
+            self.pending_meta.clear()
+            raise
 
     def _parse_meta(self, payload: bytes) -> None:
         """解析增量 META：只包含“新增或 rev 变化”的槽位，按 (section, slot) 合并。"""
@@ -524,7 +577,7 @@ class Decoder:
         if offset != len(payload):
             raise ValueError("META 长度错误")
 
-        self.meta.update(changed)
+        self.pending_meta.update(changed)
 
     def _parse_snapshot(self, payload: bytes) -> DataSnapshot:
         """解码一份 SNAP；长度必须与头部里的四段计数严格一致。"""
@@ -546,12 +599,11 @@ class Decoder:
         if magic != MAGIC:
             raise ValueError("SNAP 标识错误")
 
-        if version not in (VERSION_V2, VERSION_V3):
+        if version != VERSION:
             raise ServerError(1)
 
-        if self.version is not None and version != self.version:
-            raise ServerError(1)
-
+        if flags & ~(KEYFRAME | FALLBACK | AIR_MODE):
+            raise ValueError("SNAP 布局标志错误")
         air_mode = bool(flags & AIR_MODE)
         fallback = bool(flags & FALLBACK)
 
@@ -572,47 +624,50 @@ class Decoder:
             raise ValueError("降级 SNAP 包含额外数据段")
 
         entity_format = ENTITY_AIR if air_mode else ENTITY_BASE
-        v3 = version == VERSION_V3
-        entity_row_size = entity_format.size + (2 if v3 else 0)
-        object_row_size = OBJECT_ROW.size + (2 if v3 else 0)
-
-        expected_size = (
+        # 先验固定部分。每枚火箭至少还有一个跟踪字节，方向、目标及 Q 逐行消费。
+        minimum = (
             SNAP_HEADER.size
-            + (pc + uc) * entity_row_size
-            + (rc + bc) * object_row_size
+            + (pc + uc) * (entity_format.size + OBSERVATION.size)
+            + (rc + bc) * (OBJECT_ROW.size + OBSERVATION.size)
+            + rc
         )
 
-        if len(payload) != expected_size:
+        if len(payload) < minimum:
             raise ValueError("SNAP 数据长度错误")
 
+        # 关键帧的全量 META 在 SNAP 之前到达，先隔离旧房，再叠加本批名称。
+        fresh_meta = bool(flags & KEYFRAME) and not fallback
+        meta = {} if fresh_meta else self.meta.copy()
+        meta.update(self.pending_meta)
+        used_meta = {}
+        entity_ids = set()
+        ambiguous = set()
+        targets = set()
         offset = SNAP_HEADER.size
         sections = []
 
         for section, count in enumerate(counts):
 
-            # 0/1 段是玩家/单位（v2 33/45B，v3 35/47B），2/3 段是弹药（v2 34B，v3 36B）
             fmt = entity_format if section < 2 else OBJECT_ROW
+            allowed = 0x37 if section == 0 and not air_mode and not fallback else 0x17
             rows = []
+            slots = set()
 
             for _ in range(count):
 
                 values = fmt.unpack_from(payload, offset)
                 offset += fmt.size
 
-                if v3:
-                    observer_count = payload[offset]
-                    confidence_flags = payload[offset + 1]
-                    offset += 2
-                else:
-                    observer_count = None
-                    confidence_flags = None
+                observer_count, confidence_flags = OBSERVATION.unpack_from(payload, offset)
+                offset += OBSERVATION.size
 
                 slot, entity_id, rev = values[:3]
 
-                if slot >= CAPACITIES[section]:
+                if slot >= CAPACITIES[section] or slot in slots:
                     raise ValueError("SNAP 槽位错误")
+                slots.add(slot)
 
-                cached = self.meta.get((section, slot))
+                cached = meta.get((section, slot))
 
                 # 只有 rev 相等才能把缓存文本当成这一行的名称；rev 变了等下一帧 META
                 names = (
@@ -620,13 +675,15 @@ class Decoder:
                     if cached is not None and cached[0] == rev
                     else None
                 )
+                if fresh_meta and names is not None:
+                    used_meta[section, slot] = cached
 
                 if section < 2:
 
                     (
                         enemy,
                         state,
-                        reload,
+                        # reload,  # V4 布局 2 停用装填，无占位字节
                         protect,
                         row_flags,
                         super_time,
@@ -637,9 +694,29 @@ class Decoder:
                         *velocity,
                     ) = values[3:]
 
+                    if enemy not in (0, 1):
+                        raise ValueError("实体敌我标志错误")
+                    if row_flags & ~allowed:
+                        raise ValueError("实体有效位错误")
+                    # 统计所有编号，包括死亡或非有限坐标的重复项。
+                    if entity_id:
+                        if entity_id in entity_ids:
+                            ambiguous.add(entity_id)
+                        entity_ids.add(entity_id)
+                        if state == 0 and all(map(math.isfinite, (x, y, z))):
+                            targets.add(entity_id)
+
+                    gun_direction = None
+                    if row_flags & GUN_DIRECTION:
+                        direction = VEC3.unpack_from(payload, offset)
+                        offset += VEC3.size
+                        if (enemy == 1 and state == 0 and entity_id
+                                and abs(math.hypot(*direction) - 1) <= 0.001):
+                            gun_direction = direction
+
                     air_vel = None
 
-                    if air_mode and row_flags & AIR_VEL_KNOWN:
+                    if air_mode and row_flags & AIR_VEL_KNOWN and all(map(math.isfinite, velocity)):
                         air_vel = tuple(velocity)
 
                     row = EntityRow(
@@ -659,11 +736,12 @@ class Decoder:
 
                         air_vel=air_vel,
 
-                        reload=(
-                            reload
-                            if row_flags & RELOAD_KNOWN
-                            else None
-                        ),
+                        # V4 布局 2 停用装填
+                        # reload=(
+                        #     reload
+                        #     if row_flags & RELOAD_KNOWN
+                        #     else None
+                        # ),
 
                         protect=(
                             protect
@@ -674,7 +752,7 @@ class Decoder:
                         # 后端有效位没置时 super_time 字段是 0，不能当真实值
                         super_time=(
                             super_time
-                            if row_flags & SUPER_TIME_KNOWN
+                            if row_flags & SUPER_TIME_KNOWN and math.isfinite(super_time)
                             else None
                         ),
 
@@ -683,9 +761,30 @@ class Decoder:
                         vehicle_type=names[2] if names else None,
                         observer_count=observer_count,
                         confidence_flags=confidence_flags,
+                        gun_direction=gun_direction,
                     )
 
                 else:
+
+                    tracking = 0
+                    target = reference = None
+                    if section == 2:
+                        tracking = payload[offset]
+                        offset += 1
+                        if tracking not in (0, 1, 2, 4, 5, 6):
+                            raise ValueError("导弹跟踪位错误")
+                        if tracking & RELATION_MASK:
+                            target, = U32.unpack_from(payload, offset)
+                            offset += U32.size
+                            if not entity_id or target not in targets or target in ambiguous:
+                                target = None
+                                tracking &= ~RELATION_MASK
+                        if tracking & REFERENCE_POINT:
+                            reference = VEC3.unpack_from(payload, offset)
+                            offset += VEC3.size
+                            if not all(map(math.isfinite, reference)):
+                                reference = None
+                                tracking &= ~REFERENCE_POINT
 
                     row = ObjectRow(
                         slot=slot,
@@ -696,6 +795,9 @@ class Decoder:
                         id=names[0] if names else None,
                         observer_count=observer_count,
                         confidence_flags=confidence_flags,
+                        tracking_flags=tracking,
+                        target_entity_id=target,
+                        reference_point=reference,
                     )
 
                 # 后端已过滤非有限坐标，这里再兜一层，避免 inf/nan 进绘制
@@ -704,8 +806,10 @@ class Decoder:
 
             sections.append(tuple(rows))
 
-        # 后端先发送 META，再发送对应关键帧。
-        # 此处不能因为收到关键帧而清除 META。
+        if offset != len(payload):
+            raise ValueError("SNAP 尾部存在多余字节")
+        self.meta = used_meta if fresh_meta else meta
+        self.pending_meta.clear()
 
         return DataSnapshot(
             seq=seq,
@@ -724,4 +828,5 @@ class Decoder:
             rockets=sections[2],
             bombs=sections[3],
             version=version,
+            ambiguous_entity_ids=frozenset(ambiguous),
         )

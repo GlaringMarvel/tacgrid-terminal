@@ -6,7 +6,7 @@ from typing import NamedTuple
 from PySide6.QtCore import QObject, Signal
 
 from ...agent.roster import normalize_key
-from .map_tracks import row_key, stream
+from .map_tracks import row_key, new_stream
 from .player_info import identify
 
 
@@ -33,6 +33,7 @@ class PlayerDirectory(QObject):
 
         self.frame = None
         self.since = 0.0
+        self.stale = False
 
         # 当前对局上下文，防止旧右键菜单操作到新局玩家
         self.epoch = 0
@@ -53,6 +54,7 @@ class PlayerDirectory(QObject):
 
         self.since = monotonic()
         self.frame = None
+        self.stale = False
 
         self.epoch += 1
         self.marks.clear()
@@ -63,24 +65,24 @@ class PlayerDirectory(QObject):
         """接收网络层已经提供的最新有效快照。"""
 
         prev = self.frame
-
-        if (
-            s is not None
-            and s.received_time > self.since
-            and (
-                prev is None
-                or s.seq != prev.seq
-                or stream(s) != stream(prev)
-            )
+        nick = self.w.cfg.identity.my_nick
+        if s is not None and (
+            s.received_time <= self.since or monotonic() - s.received_time >= 3
+            or (s.viewer_nick is not None and s.viewer_nick != nick.strip())
         ):
+            s = None
 
-            # 后端重启，旧实体编号不能继续使用
-            if prev is not None and s.seq < prev.seq:
-                self.epoch += 1
-                self.marks.clear()
-
+        boundary = new_stream(prev, s)
+        if boundary:
+            # 不改 since，触发切房的首帧本身仍然有效。
+            self.epoch += 1
+            self.marks.clear()
+        if s is None:
+            self.stale = prev is not None or self.stale
+            self.frame = None
+        elif prev is None or boundary or s.seq != prev.seq:
             self.frame = s
-            self.since = s.received_time
+            self.stale = False
 
             # 只清理新有效快照中已经消失的玩家
             # 阵亡玩家仍然存在于 players 中，因此保留标记
@@ -92,26 +94,20 @@ class PlayerDirectory(QObject):
 
         if (
             self.frame is not prev
-            or self.nick != self.w.cfg.identity.my_nick
-            or self.stale != self._expired()
+            or self.nick != nick
         ):
             self.rebuild()
 
         return self.frame
 
-    def _expired(self):
-
-        return (
-            self.frame is not None
-            and monotonic() - self.frame.received_time >= 3
-        )
+    def expired(self):
+        return (self.frame is None or self.stale
+                or monotonic() - self.frame.received_time >= 3)
 
     def rebuild(self):
         """重新计算列表和地图使用的玩家状态。"""
 
         f = self.frame
-
-        self.stale = self._expired()
 
         self.nick = self.w.cfg.identity.my_nick
 
@@ -187,7 +183,7 @@ class PlayerDirectory(QObject):
 
         r = self.by_key.get(k)
 
-        if not eid or r is None or r.locked:
+        if self.expired() or not eid or r is None or r.locked:
             return
 
         if on:

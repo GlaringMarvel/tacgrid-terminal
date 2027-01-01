@@ -1,6 +1,6 @@
 """弹药显示选项、数值计算、筛选和文字。
 
-数据链弹药统一按敌军处理。
+弹药没有队伍字段，颜色及显隐按显示设置和威胁判定处理。
 """
 
 from math import (
@@ -12,6 +12,7 @@ from math import (
     sqrt,
 )
 
+from .warning_options import missile_options
 from .player_info import (
     GROUPS,
     closure,
@@ -84,7 +85,7 @@ def options(raw):
     def flag(v, default):
         return v if type(v) is bool else default
 
-    result = {}
+    result = {"missile_warning": missile_options(obj(raw).get("missile_warning"))}
 
     for kind, _ in KINDS:
 

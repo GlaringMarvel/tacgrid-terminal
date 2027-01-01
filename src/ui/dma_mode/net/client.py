@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from functools import partial
 from pathlib import Path
 
 from .config import load_config
@@ -42,6 +43,9 @@ class NetClient:
 
         self._status = NetworkStatus()
         self._snapshot = None
+        self._generation = 0
+        self._source = "hub"
+        self._pending_config = None
 
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -83,11 +87,30 @@ class NetClient:
             None,
         )
 
-    def reconnect(self, *_args) -> None:
-        """让后台线程结束当前会话、重新读取 net_client.json 再连接。"""
+    def reconnect(self, *_args) -> str:
+        """手动重连只读取当前选择的来源。"""
+        with self._lock:
+            source = self._source
+        return self.switch_source(source)
 
-        if not self._stop.is_set():
+    def switch_source(self, source: str) -> str:
+        """仅预检本地文件。失败返回提示，保留原会话和画面。"""
+        try:
+            cfg = load_config(self.root, self.data_root, manual=True, source=source)
+        except ValueError as exc:
+            return str(exc)
+        except OSError:
+            return "网络配置或客户端标识文件读写失败"
+        with self._lock:
+            if self._stop.is_set():
+                return "已停止"
+            self._generation += 1
+            self._source = source
+            self._pending_config = cfg
+            self._snapshot = None
+            self._status = NetworkStatus("正在连接", source=source)
             self._wake.set()
+        return ""
 
     # ---- 线程安全的数据接口 ----
 
@@ -95,10 +118,16 @@ class NetClient:
         self,
         status: NetworkStatus,
         snapshot: DataSnapshot | None,
+        *,
+        generation: int | None = None,
     ) -> None:
         """网络线程写：状态与快照必须成对替换，避免界面读到“新状态+旧快照”。"""
 
         with self._lock:
+            if generation is not None and (
+                generation != self._generation or self._stop.is_set()
+            ):
+                return
             self._status = status
             self._snapshot = snapshot
 
@@ -135,26 +164,25 @@ class NetClient:
 
         log.info("数据链：网络线程启动")
 
-        manual = False
-
         while True:
-
-            self._wake.clear()
+            with self._lock:
+                self._wake.clear()
+                generation = self._generation
+                source = self._source
+                cfg, self._pending_config = self._pending_config, None
+            publish = partial(self._publish, generation=generation)
 
             if self._stop.is_set():
                 break
 
-            self._publish(
-                NetworkStatus("正在读取网络配置"),
+            publish(
+                NetworkStatus("正在读取网络配置", source=source),
                 None,
             )
 
             try:
-                cfg = load_config(
-                    self.root,
-                    self.data_root,
-                    manual=manual,
-                )
+                if cfg is None:
+                    cfg = load_config(self.root, self.data_root, source=source)
 
             except (OSError, ValueError) as exc:
 
@@ -164,9 +192,10 @@ class NetClient:
                     else "网络配置或客户端标识文件读写失败"
                 )
 
-                self._publish(
+                publish(
                     NetworkStatus(
                         status_text="配置错误",
+                        source=source,
                         last_error=message,
                     ),
                     None,
@@ -177,8 +206,8 @@ class NetClient:
                 if cfg is None:
 
                     # auto_connect=false 且不是手动重连：什么都不做，等用户点重连
-                    self._publish(
-                        NetworkStatus("自动连接已关闭"),
+                    publish(
+                        NetworkStatus("自动连接已关闭", source=source),
                         None,
                     )
 
@@ -187,8 +216,9 @@ class NetClient:
                     try:
                         session = Session(
                             cfg,
-                            self._publish,
+                            publish,
                             nick_provider=self._nick_provider,
+                            generation=generation,
                         )
 
                         asyncio.run(
@@ -198,9 +228,10 @@ class NetClient:
                     except ServerError as exc:
 
                         # 版本不兼容/密钥错误：重试没有意义，停下来等人工处理
-                        self._publish(
+                        publish(
                             NetworkStatus(
                                 status_text="连接验证失败",
+                                source=source,
                                 last_error=str(exc),
                             ),
                             None,
@@ -210,9 +241,10 @@ class NetClient:
 
                         log.exception("数据链网络模块异常")
 
-                        self._publish(
+                        publish(
                             NetworkStatus(
                                 status_text="网络模块异常",
+                                source=source,
                                 last_error="请重新连接",
                             ),
                             None,
@@ -224,8 +256,6 @@ class NetClient:
             # 配置错误、验证失败或自动连接关闭时，
             # 在这里等待手动重连，不影响主程序。
             self._wake.wait()
-
-            manual = True
 
         self._publish(
             NetworkStatus("已停止"),

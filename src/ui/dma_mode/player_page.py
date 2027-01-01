@@ -32,6 +32,7 @@ from .player_info import (
 )
 
 from .player_list_panel import SquadEditor
+from .warning_controls import AimControls
 
 
 class PlayerPage(QScrollArea):
@@ -194,7 +195,7 @@ class PlayerPage(QScrollArea):
 
         # ------------------------------------------
         # 信息设置矩阵
-        # 九项信息，默认、快捷、圈内三列
+        # 信息矩阵使用默认、快捷、圈内三列
         # ------------------------------------------
 
         label("信息显示", True)
@@ -232,7 +233,7 @@ class PlayerPage(QScrollArea):
                 if j == 1:
 
                     grid.addWidget(
-                        QLabel(name),
+                        QLabel(tr(name)),
                         i,
                         0,
                     )
@@ -304,6 +305,9 @@ class PlayerPage(QScrollArea):
             SquadEditor(maps.directory)
         )
 
+        self.aim = AimControls(maps)
+        box.addWidget(self.aim)
+
         box.addStretch()
 
         self.refresh()
@@ -369,7 +373,7 @@ class PlayerPage(QScrollArea):
         )
 
         self.identity.setText(
-            f"游戏昵称  {nick}\n{state}"
+            f"游戏昵称  {nick}\n{tr(state)}"
         )
 
     # --------------------------------------------------
@@ -403,7 +407,7 @@ class PlayerPage(QScrollArea):
 
                 cb.setChecked(value)
 
-        # 27 个复选框更新完成后只保存一次
+        # 三列复选框更新完成后只保存一次
 
         self.p.save()
 
